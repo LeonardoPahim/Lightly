@@ -1,5 +1,5 @@
 //! "Start with Windows / at login": launches the app into the tray (`--hidden`).
-//! Windows: a value under HKCU\...\Run. Linux: an XDG autostart entry in ~/.config/autostart.
+//! Windows: a value under HKCU\...\Run, pointing at a permanent copy of the app (see install.rs). Linux: an XDG autostart entry in ~/.config/autostart.
 
 #[cfg(windows)]
 mod imp {
@@ -41,7 +41,8 @@ mod imp {
                 return false;
             }
             let ok = if on {
-                let Ok(exe) = std::env::current_exe() else {
+                // If the copy can't be made, start the app from where it is now.
+                let Ok(exe) = crate::install::ensure_installed().or_else(|_| std::env::current_exe()) else {
                     RegCloseKey(key);
                     return false;
                 };

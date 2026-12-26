@@ -14,6 +14,9 @@ Monitor brightness, input and color over DDC/CI, from the tray. Built with Rust 
   Stored in `%APPDATA%\Lightly\schedule.txt` (`~/.config/Lightly/schedule.txt` on Linux).
 - **Tray:** Close and Minimize close the window and leave the tray icon. Left-click the icon to reopen.
   `--hidden` starts in the tray only; *Start with Windows* uses it.
+- **Permanent copy (Windows):** turning on *Start with Windows* copies the app to `%LOCALAPPDATA%\Programs\Lightly`, adds a
+  Start menu shortcut and starts that copy at sign-in, so the download can be deleted. Copies made by the installer stay
+  where they are. To update, run the new download and turn the switch off and on. Turning it off keeps the copy.
 - **Two processes:** `lightly` is a small tray process (tray icon, hotkeys, schedule; no window toolkit, measured at
   about 15 MB working set / 4 MB private on Windows). The window is a second process, `lightly --window`, started on
   click and gone when closed. The two talk through files in `%APPDATA%\Lightly` (`schedule.txt`, `status.txt`,

@@ -4,6 +4,8 @@
 
 mod autostart;
 mod daemon;
+#[cfg(windows)]
+mod install;
 mod ipc;
 mod clock;
 mod ddc;

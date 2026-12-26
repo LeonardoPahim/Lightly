@@ -37,7 +37,9 @@ Lightly adjusts your monitors directly over DDC/CI, so you don't need the button
 
 1. Download [`lightly.exe`](https://github.com/LeonardoPahim/Lightly/releases/latest/download/lightly.exe) and run it. No installation is needed.
 2. If a monitor doesn't respond, turn on **DDC/CI** in its on-screen menu.
-3. To launch Lightly when you sign in, turn on **Start with Windows** in the app.
+3. To launch Lightly when you sign in, turn on **Start with Windows** in the app. Lightly then copies itself to a permanent folder and adds a Start menu shortcut, so you can delete the download.
+
+To update, quit Lightly from the tray and run the new version. If you use **Start with Windows**, turn it off and on again so the new version is the one that starts.
 
 > [!NOTE]
 > The download is not code-signed yet, so Windows SmartScreen may show a warning the first time you run it.
