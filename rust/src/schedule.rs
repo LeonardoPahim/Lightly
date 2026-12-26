@@ -120,8 +120,13 @@ pub fn file_stamp() -> Option<std::time::SystemTime> {
 
 /// Re-reads the file (the window process saved an edit) and wakes the scheduler so it can act on it.
 pub fn reload() {
-    STATE.lock().unwrap().schedules.clear();
-    load();
+    let fresh = load_text(&config_dir()).map(|t| parse_schedules(&t)).unwrap_or_default();
+    {
+        // Swapped in one step, so the scheduler never sees a half-loaded (empty) state.
+        let mut s = STATE.lock().unwrap();
+        s.schedules = fresh;
+        s.rev += 1;
+    }
     WAKE.notify_all();
 }
 
@@ -174,17 +179,26 @@ fn parse_schedules(text: &str) -> BTreeMap<String, Schedule> {
     out
 }
 
-pub fn load() {
-    // The app was called Nitwise and then Brightwise before Lumo: read a schedule saved in those folders until a new one exists.
-    let Some(text) = read_small(&path())
-        .or_else(|| read_small(&config_dir().with_file_name("Brightwise").join("schedule.txt")))
-        .or_else(|| read_small(&config_dir().with_file_name("Nitwise").join("schedule.txt")))
-    else {
-        return;
-    };
-    STATE.lock().unwrap().schedules.extend(parse_schedules(&text));
+/// The app was called Nitwise and then Brightwise before Lumo: a schedule saved in those folders is read until
+/// Lumo has a file of its own. An empty file of its own counts: it means every schedule was removed.
+fn load_text(dir: &std::path::Path) -> Option<String> {
+    let own = dir.join("schedule.txt");
+    if own.exists() {
+        return read_small(&own);
+    }
+    ["Brightwise", "Nitwise"].iter().find_map(|old| read_small(&dir.with_file_name(old).join("schedule.txt")))
 }
+
+pub fn load() {
+    if let Some(text) = load_text(&config_dir()) {
+        STATE.lock().unwrap().schedules.extend(parse_schedules(&text));
+    }
+}
+
 fn save() {
+    // One writer at a time: the debounced save and the save on exit share the temporary file.
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock().unwrap();
     let text: String = {
         let s = STATE.lock().unwrap();
         s.schedules
@@ -197,7 +211,11 @@ fn save() {
             .collect()
     };
     let _ = std::fs::create_dir_all(config_dir());
-    let _ = std::fs::write(path(), text);
+    // Written aside and renamed, so the tray process can't read a half-written file.
+    let tmp = config_dir().join("schedule.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, path());
+    }
 }
 
 // ---------------------------------------------------------------- the scheduler thread
@@ -255,7 +273,7 @@ pub fn start(on_applied: impl Fn() + Send + 'static) {
             let now_min = now_secs / 60;
             let mut wait = 300u32;
             let mut work: Vec<(String, u8, (i64, usize, u8))> = Vec::new();
-            {
+            let rev = {
                 let s = STATE.lock().unwrap();
                 applied.retain(|k, _| s.schedules.get(k).is_some_and(|x| x.enabled && !x.steps.is_empty()));
                 for (name, sch) in &s.schedules {
@@ -270,7 +288,8 @@ pub fn start(on_applied: impl Fn() + Send + 'static) {
                     }
                     wait = wait.min(secs_until_next(&sch.steps, now_secs));
                 }
-            }
+                s.rev
+            };
             let mut any = false;
             for (name, pct, key) in work {
                 if apply(&name, pct) {
@@ -290,6 +309,11 @@ pub fn start(on_applied: impl Fn() + Send + 'static) {
                 on_applied();
             }
             let guard = STATE.lock().unwrap();
+            if guard.rev != rev {
+                // Edited while a step was being applied (that takes seconds): nobody was waiting for the wake-up.
+                expected = None;
+                continue;
+            }
             let secs = wait.max(1) as u64 + 1;
             expected = Some(std::time::SystemTime::now() + Duration::from_secs(secs));
             let _ = WAKE.wait_timeout(guard, Duration::from_secs(secs)).unwrap();
@@ -371,6 +395,23 @@ mod hostile_file_tests {
     fn a_million_lines_are_capped() {
         let text: String = (0..1_000_000).map(|i| format!("m{i}\t1\t0800=50\n")).collect();
         assert!(parse_schedules(&text).len() <= 64);
+    }
+
+    #[test]
+    fn old_folders_are_read_only_until_lumo_has_its_own_file() {
+        let base = std::env::temp_dir().join(format!("lumo-legacy-test-{}", std::process::id()));
+        let dir = base.join("Lumo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(base.join("Nitwise")).unwrap();
+        assert_eq!(load_text(&dir), None);
+        std::fs::write(base.join("Nitwise").join("schedule.txt"), "old\t1\t0800=60\n").unwrap();
+        assert_eq!(load_text(&dir).as_deref(), Some("old\t1\t0800=60\n"));
+        // Every schedule was removed in Lumo: the old one must not come back.
+        std::fs::write(dir.join("schedule.txt"), "").unwrap();
+        assert_eq!(load_text(&dir), None);
+        std::fs::write(dir.join("schedule.txt"), "new\t1\t0900=50\n").unwrap();
+        assert_eq!(load_text(&dir).as_deref(), Some("new\t1\t0900=50\n"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

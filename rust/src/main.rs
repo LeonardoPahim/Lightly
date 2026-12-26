@@ -514,6 +514,8 @@ impl Root {
             {
                 let (entity, on_change, id, fh) = (entity.clone(), on_change.clone(), id.clone(), fh.clone());
                 move |bounds: Bounds<Pixels>, _, window, _| {
+                    // The visible part of the scrolling page: a slider scrolled out of it must not take clicks meant for the tabs.
+                    let visible = window.content_mask().bounds;
                     let value_at = move |x: Pixels| -> u32 { ((((x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0)) * max as f32).round() as u32 };
                     window.on_mouse_event({
                         let (entity, on_change, id, fh) = (entity.clone(), on_change.clone(), id.clone(), fh.clone());
@@ -523,7 +525,7 @@ impl Root {
                             }
                             // Grab area is a little taller than the track so the thumb is easy to hit.
                             let hit = Bounds { origin: bounds.origin - gpui::point(px(10.0), px(12.0)), size: bounds.size + gpui::size(px(20.0), px(24.0)) };
-                            if hit.contains(&ev.position) {
+                            if hit.contains(&ev.position) && visible.contains(&ev.position) {
                                 window.focus(&fh, cx);
                                 let (id, on_change) = (id.clone(), on_change.clone());
                                 entity.update(cx, |r, cx| {

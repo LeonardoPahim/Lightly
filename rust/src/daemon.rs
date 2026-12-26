@@ -31,7 +31,9 @@ fn alive(child: &mut MutexGuard<Option<Child>>) -> bool {
 fn show() {
     let mut guard = CHILD.lock().unwrap();
     if alive(&mut guard) {
-        platform::focus_window();
+        if let Some(c) = guard.as_ref() {
+            platform::focus_window(c.id());
+        }
         return;
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -85,6 +87,7 @@ pub fn run(open_window: bool) {
         }
         return;
     }
+    platform::on_show_request(show);
     schedule::start(ipc::notify);
     let _tray = create_tray();
     // Ctrl+Alt+Up / Down change brightness on every monitor, window or not.
@@ -172,8 +175,9 @@ mod platform {
         fn TranslateMessage(msg: *const Msg) -> i32;
         fn DispatchMessageW(msg: *const Msg) -> isize;
         fn PostThreadMessageW(thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
-        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
-        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        fn FindWindowExW(parent: isize, after: isize, class: *const u16, title: *const u16) -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn AllowSetForegroundWindow(pid: u32) -> i32;
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
     }
@@ -183,6 +187,9 @@ mod platform {
         fn GetCurrentThreadId() -> u32;
         fn CreateMutexW(attrs: *const std::ffi::c_void, owner: i32, name: *const u16) -> isize;
         fn GetLastError() -> u32;
+        fn CreateEventW(attrs: *const std::ffi::c_void, manual: i32, initial: i32, name: *const u16) -> isize;
+        fn SetEvent(handle: isize) -> i32;
+        fn WaitForSingleObject(handle: isize, millis: u32) -> u32;
     }
 
     const WM_QUIT: u32 = 0x0012;
@@ -205,26 +212,58 @@ mod platform {
         }
     }
 
-    /// Simulates a left click on the running tray icon (the same message the shell sends), which opens the window.
+    /// The auto-reset event a second launch signals; opened by whichever process gets there first. 0 on failure.
+    fn show_event() -> isize {
+        let name = wide("Local\\Lumo.ShowWindow");
+        // SAFETY: valid NUL-terminated name.
+        unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }
+    }
+
+    /// Runs `f` on its own thread whenever a second launch asks for the window.
+    pub fn on_show_request(f: fn()) {
+        let event = show_event();
+        if event == 0 {
+            return;
+        }
+        std::thread::spawn(move || {
+            // SAFETY: the event handle is never closed. 0 = signalled, u32::MAX = no timeout.
+            while unsafe { WaitForSingleObject(event, u32::MAX) } == 0 {
+                f();
+            }
+        });
+    }
+
     pub fn ask_running_instance_to_show() {
-        let class = wide("tray_icon_app");
-        // SAFETY: FindWindowW/PostMessageW with valid wide strings and no pointers to our memory.
-        unsafe {
-            let h = FindWindowW(class.as_ptr(), std::ptr::null());
-            if h != 0 {
-                PostMessageW(h, 6002, 1, 0x0202);
+        let event = show_event();
+        if event != 0 {
+            // SAFETY: plain Win32 calls. This process was just started by the user, so it may hand on the right to
+            // take the foreground (u32::MAX = to any process).
+            unsafe {
+                AllowSetForegroundWindow(u32::MAX);
+                SetEvent(event);
             }
         }
     }
 
-    pub fn focus_window() {
+    /// Brings the window of process `pid` to the front. Matching the process as well as the title keeps other
+    /// windows called "Lumo" (an Explorer folder, for example) out of it.
+    pub fn focus_window(pid: u32) {
         let title = wide("Lumo");
-        // SAFETY: as above.
+        // SAFETY: valid wide string and out pointer.
         unsafe {
-            let h = FindWindowW(std::ptr::null(), title.as_ptr());
-            if h != 0 {
-                ShowWindow(h, SW_RESTORE);
-                SetForegroundWindow(h);
+            let mut h = 0;
+            loop {
+                h = FindWindowExW(0, h, std::ptr::null(), title.as_ptr());
+                if h == 0 {
+                    return;
+                }
+                let mut owner = 0u32;
+                GetWindowThreadProcessId(h, &mut owner);
+                if owner == pid {
+                    ShowWindow(h, SW_RESTORE);
+                    SetForegroundWindow(h);
+                    return;
+                }
             }
         }
     }
@@ -276,7 +315,9 @@ mod platform {
         }
     }
 
-    pub fn focus_window() {}
+    pub fn on_show_request(_: fn()) {}
+
+    pub fn focus_window(_: u32) {}
 
     pub fn message_loop() {
         loop {
