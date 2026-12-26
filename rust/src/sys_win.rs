@@ -1,4 +1,4 @@
-﻿//! Windows DDC/CI backend: the monitor API in dxva2.dll. Shared logic lives in ddc.rs.
+//! Windows DDC/CI backend: the monitor API in dxva2.dll. Shared logic lives in ddc.rs.
 
 use std::ffi::c_void;
 
@@ -85,7 +85,7 @@ pub struct ProcessLock(isize);
 pub fn process_lock() -> ProcessLock {
     static MUTEX: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
     let h = *MUTEX.get_or_init(|| {
-        let name = to_wide("Local\\Brightwise.DdcBus");
+        let name = to_wide("Local\\Lumo.DdcBus");
         // SAFETY: valid NUL-terminated name; the handle lives as long as the process.
         unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) }
     });

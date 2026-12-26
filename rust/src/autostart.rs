@@ -16,7 +16,7 @@ mod imp {
 
     const HKCU: isize = 0x8000_0001u32 as i32 as isize;
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE: &str = "Brightwise";
+    const VALUE: &str = "Lumo";
     const KEY_SET_VALUE: u32 = 0x0002;
     const REG_SZ: u32 = 1;
     const RRF_RT_REG_SZ: u32 = 0x2;
@@ -67,7 +67,7 @@ mod imp {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_default();
-        base.join("autostart").join("brightwise.desktop")
+        base.join("autostart").join("lumo.desktop")
     }
 
     pub fn is_enabled() -> bool {
@@ -84,7 +84,7 @@ mod imp {
         }
         let Ok(exe) = std::env::current_exe() else { return false };
         let text = format!(
-            "[Desktop Entry]\nType=Application\nName=Brightwise\nComment=Monitor brightness and input control\nExec=\"{}\" --hidden\nIcon=brightwise\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName=Lumo\nComment=Monitor brightness and input control\nExec=\"{}\" --hidden\nIcon=lumo\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
             exe.display()
         );
         if let Some(dir) = path.parent() {

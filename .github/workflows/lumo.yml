@@ -1,10 +1,10 @@
-name: Brightwise
+name: Lumo
 
 on:
   push:
-    paths: ["rust/**", ".github/workflows/brightwise.yml"]
+    paths: ["rust/**", ".github/workflows/lumo.yml"]
   pull_request:
-    paths: ["rust/**", ".github/workflows/brightwise.yml"]
+    paths: ["rust/**", ".github/workflows/lumo.yml"]
 
 defaults:
   run:
@@ -23,8 +23,8 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: brightwise-windows
-          path: rust/target/release/brightwise.exe
+          name: lumo-windows
+          path: rust/target/release/lumo.exe
 
   linux:
     runs-on: ubuntu-latest
@@ -43,5 +43,5 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: brightwise-linux
-          path: rust/target/release/brightwise
+          name: lumo-linux
+          path: rust/target/release/lumo

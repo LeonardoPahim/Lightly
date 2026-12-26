@@ -133,7 +133,7 @@ pub fn config_dir() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
         .unwrap_or_default();
-    base.join("Brightwise")
+    base.join("Lumo")
 }
 
 fn path() -> std::path::PathBuf {
@@ -142,10 +142,15 @@ fn path() -> std::path::PathBuf {
 
 /// One monitor per line: `name<TAB>1|0<TAB>HHMM=pct,HHMM=pct`.
 pub fn load() {
-    // Before the rename to Brightwise the folder was called Nitwise: read a schedule saved there until a new one exists.
-    let old = config_dir().with_file_name("Nitwise").join("schedule.txt");
+    // The app was called Nitwise and then Brightwise before Lumo: read a schedule saved in those folders until a new one exists.
     let nonempty = |t: &String| !t.trim().is_empty();
-    let Some(text) = std::fs::read_to_string(path()).ok().filter(nonempty).or_else(|| std::fs::read_to_string(old).ok().filter(nonempty)) else { return };
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().filter(nonempty);
+    let Some(text) = read(path())
+        .or_else(|| read(config_dir().with_file_name("Brightwise").join("schedule.txt")))
+        .or_else(|| read(config_dir().with_file_name("Nitwise").join("schedule.txt")))
+    else {
+        return;
+    };
     let mut s = STATE.lock().unwrap();
     for line in text.lines() {
         let mut parts = line.split('\t');

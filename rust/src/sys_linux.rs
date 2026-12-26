@@ -44,7 +44,7 @@ pub struct ProcessLock(#[allow(dead_code)] Option<File>);
 
 pub fn process_lock() -> ProcessLock {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let file = OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("brightwise-ddc.lock")).ok();
+    let file = OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lumo-ddc.lock")).ok();
     if let Some(f) = &file {
         // LOCK_EX (blocking). SAFETY: flock on a descriptor we own; closing the file (drop) releases it.
         unsafe { flock(f.as_raw_fd(), 2) };

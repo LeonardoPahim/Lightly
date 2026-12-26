@@ -1,4 +1,4 @@
-# Brightwise
+# Lumo
 
 Monitor brightness, input and color over DDC/CI, from the tray. Built with Rust and [GPUI](https://crates.io/crates/gpui).
 This is the successor of the C# app in the parent folder (which stays until you no longer need it).
@@ -10,12 +10,12 @@ This is the successor of the C# app in the parent folder (which stays until you 
 - **OLED detection:** reads the monitor's display technology (MCCS VCP `0xB6`) and tags OLED panels.
 - **Schedule:** per-monitor steps by time of day (e.g. 08:00 60, 13:00 50, 18:00 45, 22:00 40). A step is applied when it
   becomes current, when edited, or with *Apply now*; manual changes stick until the next step.
-  Stored in `%APPDATA%\Brightwise\schedule.txt` (`~/.config/Brightwise/schedule.txt` on Linux).
+  Stored in `%APPDATA%\Lumo\schedule.txt` (`~/.config/Lumo/schedule.txt` on Linux).
 - **Tray:** Close and Minimize close the window and leave the tray icon. Left-click the icon to reopen.
   `--hidden` starts in the tray only; *Start with Windows* uses it.
-- **Two processes:** `brightwise` is a small tray process (tray icon, hotkeys, schedule; no window toolkit, measured at
-  about 15 MB working set / 4 MB private on Windows). The window is a second process, `brightwise --window`, started on
-  click and gone when closed. The two talk through files in `%APPDATA%\Brightwise` (`schedule.txt`, `status.txt`,
+- **Two processes:** `lumo` is a small tray process (tray icon, hotkeys, schedule; no window toolkit, measured at
+  about 15 MB working set / 4 MB private on Windows). The window is a second process, `lumo --window`, started on
+  click and gone when closed. The two talk through files in `%APPDATA%\Lumo` (`schedule.txt`, `status.txt`,
   `events.txt`, `caps.txt`).
 - **After sleep:** when the PC wakes, the current schedule step is applied again (monitors often wake with their own
   brightness). The Schedule card shows what was last applied, or that the monitor couldn't be reached and will be retried.
@@ -26,15 +26,15 @@ This is the successor of the C# app in the parent folder (which stays until you 
 ## Not done yet
 
 Linking monitors to one slider, named profiles (Work / Movie / Night), sunrise/sunset schedule steps, an update check and
-translations. A signed installer needs a code-signing certificate; `installer/brightwise.iss` builds an unsigned per-user one
+translations. A signed installer needs a code-signing certificate; `installer/lumo.iss` builds an unsigned per-user one
 with [Inno Setup](https://jrsoftware.org/isinfo.php).
 
 ## Build
 
 ```
-cargo build --release          # target/release/brightwise(.exe)
+cargo build --release          # target/release/lumo(.exe)
 cargo test                     # schedule, clock and parser tests
-brightwise --dump                 # print what each monitor reports (no window)
+lumo --dump                 # print what each monitor reports (no window)
 ```
 
 Windows needs the MSVC build tools (and the Windows SDK's `rc.exe` to embed the icon).
@@ -49,5 +49,5 @@ StatusNotifierItem over D-Bus (it needs a desktop with a tray host, e.g. KDE, or
   development packages (on Debian/Ubuntu: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev
   libfontconfig-dev libvulkan-dev libx11-xcb-dev`).
 - Runtime: `sudo modprobe i2c-dev` and access to `/dev/i2c-*` (add yourself to the `i2c` group, or use a udev rule).
-  Brightwise shows this hint when no monitor can be opened.
+  Lumo shows this hint when no monitor can be opened.
 - Not available on Linux: the HDR SDR level slider.
