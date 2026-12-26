@@ -873,6 +873,9 @@ impl Root {
             let (e, n) = (entity.clone(), name.to_string());
             actions = actions.child(self.chip(format!("sch-add-{name}"), "Add step".into(), false, None, move |_, cx| {
                 schedule::edit(&n, |s| {
+                    if s.steps.len() >= schedule::MAX_STEPS {
+                        return;
+                    }
                     let next = match s.steps.last() {
                         Some(l) => Step { minutes: (l.minutes + 60) % 1440, pct: l.pct.saturating_sub(5) },
                         None => Step { minutes: 12 * 60, pct: 50 },

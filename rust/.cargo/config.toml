@@ -1,0 +1,3 @@
+# Control Flow Guard: indirect calls may only target valid function entry points (an exploit mitigation).
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "control-flow-guard"]

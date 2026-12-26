@@ -258,7 +258,9 @@ mod platform {
 
     /// False when another tray process holds the lock file.
     pub fn become_only_instance() -> bool {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        // Never in a shared directory like /tmp (another user could pre-create the file as a symlink).
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(crate::schedule::config_dir);
+        let _ = std::fs::create_dir_all(&dir);
         let Ok(file) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lumo.lock")) else { return true };
         // LOCK_EX | LOCK_NB
         // SAFETY: flock on a descriptor we own; the file is leaked so the lock lasts as long as the process.

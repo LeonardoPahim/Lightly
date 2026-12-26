@@ -151,7 +151,7 @@ mod caps_cache {
     }
 
     fn read() -> BTreeMap<String, String> {
-        let text = std::fs::read_to_string(path()).unwrap_or_default();
+        let text = crate::schedule::read_small(&path()).unwrap_or_default();
         text.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
@@ -370,6 +370,14 @@ pub fn edid_monitor_name(edid: &[u8]) -> Option<String> {
     None
 }
 
+/// Monitor names come from the monitor itself (EDID) and become keys in the config files and labels in the UI:
+/// drop control characters (a tab or line break would corrupt the files) and cap the length.
+fn sanitize_name(s: &str) -> String {
+    let t: String = s.chars().filter(|c| !c.is_control()).take(64).collect();
+    let t = t.trim();
+    if t.is_empty() { "Monitor".into() } else { t.to_string() }
+}
+
 /// Why no monitor could be opened (Linux: missing i2c permissions / module), for the status line.
 pub fn hint() -> Option<String> {
     sys::hint()
@@ -389,7 +397,7 @@ fn build_set() -> MonitorSet {
     let mut list: Vec<Monitor> = sys::enumerate()
         .into_iter()
         .map(|f| Monitor {
-            name: f.name,
+            name: sanitize_name(&f.name),
             inner: Arc::new(Inner {
                 handle: Mutex::new(Some(f.handle)),
                 id: f.id,
@@ -451,5 +459,85 @@ mod tests {
         edid[66] = b'\n';
         assert_eq!(edid_monitor_name(&edid).as_deref(), Some("VG279QM"));
         assert_eq!(edid_monitor_name(&[0u8; 64]), None);
+    }
+}
+
+/// Hostile-input tests: everything below is data a monitor, a dock or a file could hand us.
+#[cfg(test)]
+mod hostile_input_tests {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    #[test]
+    fn capabilities_parser_survives_random_and_adversarial_strings() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        // Random bytes interpreted lossily (includes multi-byte UTF-8, NULs, huge digits).
+        for _ in 0..20_000 {
+            let len = (rng.next() % 300) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            let _ = parse_vcp(&String::from_utf8_lossy(&bytes));
+        }
+        // Strings built from the parser's own alphabet reach the interesting branches far more often.
+        let alphabet = b"vcp()0123456789abcdefABCDEF \n\xff";
+        for _ in 0..20_000 {
+            let len = (rng.next() % 400) as usize;
+            let mut s: Vec<u8> = b"vcp(".to_vec();
+            s.extend((0..len).map(|_| alphabet[(rng.next() % alphabet.len() as u64) as usize]));
+            let _ = parse_vcp(&String::from_utf8_lossy(&s));
+        }
+        // Deep nesting and one enormous hex run.
+        let _ = parse_vcp(&format!("vcp({}", "(".repeat(200_000)));
+        let _ = parse_vcp(&format!("vcp({})", "AB".repeat(200_000)));
+        let _ = parse_vcp("vcp(");
+        let _ = parse_vcp("vcp(é10ü(é))");
+    }
+
+    #[test]
+    fn capabilities_parser_output_is_bounded() {
+        let big = format!("vcp({})", (0..=255u32).map(|i| format!("{i:02X}({})", "01 02 03 FF ")).collect::<Vec<_>>().join(" "));
+        let m = parse_vcp(&big);
+        assert!(m.len() <= 256);
+        assert!(m.values().all(|v| v.len() <= 256));
+    }
+
+    #[test]
+    fn edid_parser_survives_random_blocks() {
+        let mut rng = Rng(0xDEAD_BEEF_CAFE_F00D);
+        for _ in 0..50_000 {
+            let len = (rng.next() % 400) as usize;
+            let mut edid: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            // Plant name descriptors at the real offsets so the name branch runs.
+            if len >= 128 {
+                for o in [54usize, 72, 90, 108] {
+                    if rng.next() % 2 == 0 {
+                        edid[o..o + 4].copy_from_slice(&[0, 0, 0, 0xFC]);
+                    }
+                }
+            }
+            let _ = edid_monitor_name(&edid);
+        }
+    }
+
+    #[test]
+    fn hostile_monitor_names_cannot_inject_into_config_files() {
+        assert_eq!(sanitize_name("VG279QM"), "VG279QM");
+        assert_eq!(sanitize_name("AW\t3426\nDW\r\u{0}\u{7f}"), "AW3426DW");
+        assert_eq!(sanitize_name("\t\n"), "Monitor");
+        assert_eq!(sanitize_name(&"A".repeat(10_000)).len(), 64);
+        let mut edid = vec![0u8; 128];
+        edid[54..59].copy_from_slice(&[0, 0, 0, 0xFC, 0]);
+        let payload = b"X\tvcp(10)\ty\r\0\0\0\0";
+        edid[59..72].copy_from_slice(&payload[..13]);
+        let name = sanitize_name(&edid_monitor_name(&edid).unwrap_or_default());
+        assert!(!name.contains(['\t', '\n', '\r', '\0']));
     }
 }

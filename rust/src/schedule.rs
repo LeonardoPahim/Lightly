@@ -72,13 +72,13 @@ pub fn edit(name: &str, f: impl FnOnce(&mut Schedule)) {
 /// What the scheduler last did for this monitor, if anything. Kept in a file because the scheduler
 /// (tray process) and the window are different processes.
 pub fn last_status(name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(config_dir().join("status.txt")).ok()?;
+    let text = read_small(&config_dir().join("status.txt"))?;
     text.lines().filter_map(|l| l.split_once('\t')).find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
 }
 
 fn set_status(name: &str, text: String) {
     let file = config_dir().join("status.txt");
-    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    let old = read_small(&file).unwrap_or_default();
     let mut all: BTreeMap<String, String> = old.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
     all.insert(name.to_string(), text);
     let out: String = all.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
@@ -132,7 +132,8 @@ pub fn config_dir() -> std::path::PathBuf {
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
-        .unwrap_or_default();
+        // No usable location: point at a path that can't be created instead of writing into the current directory.
+        .unwrap_or_else(|| std::path::PathBuf::from(if cfg!(windows) { "NUL" } else { "/dev/null" }));
     base.join("Lumo")
 }
 
@@ -140,23 +141,27 @@ fn path() -> std::path::PathBuf {
     config_dir().join("schedule.txt")
 }
 
-/// One monitor per line: `name<TAB>1|0<TAB>HHMM=pct,HHMM=pct`.
-pub fn load() {
-    // The app was called Nitwise and then Brightwise before Lumo: read a schedule saved in those folders until a new one exists.
-    let nonempty = |t: &String| !t.trim().is_empty();
-    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().filter(nonempty);
-    let Some(text) = read(path())
-        .or_else(|| read(config_dir().with_file_name("Brightwise").join("schedule.txt")))
-        .or_else(|| read(config_dir().with_file_name("Nitwise").join("schedule.txt")))
-    else {
-        return;
-    };
-    let mut s = STATE.lock().unwrap();
-    for line in text.lines() {
+/// Config files are tiny; refuse to read anything bigger so a huge file can't exhaust memory.
+const MAX_FILE_BYTES: u64 = 1 << 20;
+/// A day has no use for more steps than this (the window couldn't show them anyway).
+pub const MAX_STEPS: usize = 48;
+
+/// Reads a small text file, or None when it is missing, too big, not UTF-8 or empty.
+pub fn read_small(p: &std::path::Path) -> Option<String> {
+    if std::fs::metadata(p).ok()?.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(p).ok().filter(|t| !t.trim().is_empty())
+}
+
+/// One monitor per line: `name<TAB>1|0<TAB>HHMM=pct,HHMM=pct`. Anything malformed is skipped, never fatal.
+fn parse_schedules(text: &str) -> BTreeMap<String, Schedule> {
+    let mut out = BTreeMap::new();
+    for line in text.lines().take(64) {
         let mut parts = line.split('\t');
         let (Some(name), Some(en), Some(steps)) = (parts.next(), parts.next(), parts.next()) else { continue };
         let mut sch = Schedule { enabled: en == "1", steps: Vec::new() };
-        for item in steps.split(',').filter(|i| !i.is_empty()) {
+        for item in steps.split(',').filter(|i| !i.is_empty()).take(MAX_STEPS) {
             if let Some((t, p)) = item.split_once('=') {
                 if let (Ok(t), Ok(p)) = (t.parse::<u16>(), p.parse::<u8>()) {
                     sch.steps.push(Step { minutes: (t / 100 * 60 + t % 100).min(1439), pct: p.min(100) });
@@ -164,10 +169,21 @@ pub fn load() {
             }
         }
         sch.sort();
-        s.schedules.insert(name.to_string(), sch);
+        out.insert(name.to_string(), sch);
     }
+    out
 }
 
+pub fn load() {
+    // The app was called Nitwise and then Brightwise before Lumo: read a schedule saved in those folders until a new one exists.
+    let Some(text) = read_small(&path())
+        .or_else(|| read_small(&config_dir().with_file_name("Brightwise").join("schedule.txt")))
+        .or_else(|| read_small(&config_dir().with_file_name("Nitwise").join("schedule.txt")))
+    else {
+        return;
+    };
+    STATE.lock().unwrap().schedules.extend(parse_schedules(&text));
+}
 fn save() {
     let text: String = {
         let s = STATE.lock().unwrap();
@@ -212,7 +228,7 @@ fn apply(name: &str, pct: u8) -> bool {
     let Some(m) = set.0.iter().find(|m| m.name == name) else { return false };
     let mut ok = false;
     if let Some((_, max)) = m.get(vcp::BRIGHTNESS) {
-        ok |= m.set(vcp::BRIGHTNESS, (pct as u32 * max.max(1) + 50) / 100);
+        ok |= m.set(vcp::BRIGHTNESS, ((pct as u64 * max.max(1) as u64 + 50) / 100).min(max.max(1) as u64) as u32);
     }
     if m.read_sdr().is_some() {
         ok |= m.set(vcp::SDR_WHITE, pct as u32);
@@ -319,5 +335,58 @@ mod tests {
         let mut s = Schedule { enabled: true, steps: vec![Step { minutes: 600, pct: 1 }, Step { minutes: 60, pct: 2 }] };
         s.sort();
         assert_eq!(s.steps[0].minutes, 60);
+    }
+}
+
+/// Hostile-input tests: the schedule file is plain text that anything running as the user can write.
+#[cfg(test)]
+mod hostile_file_tests {
+    use super::*;
+
+    #[test]
+    fn garbage_lines_are_skipped_not_fatal() {
+        let text = "\n\t\t\nno tabs here\nA\t1\nA\t1\t\nB\tx\t99999=999\nC\t1\t0800=60,zzzz=1,=,9999=100,-5=5,0800=\nD\t1\t0800=60\textra\textra\n";
+        let m = parse_schedules(text);
+        assert!(m.contains_key("C") && m.contains_key("D"));
+        for sch in m.values() {
+            assert!(sch.steps.iter().all(|s| s.minutes < 1440 && s.pct <= 100));
+        }
+    }
+
+    #[test]
+    fn extreme_numbers_are_clamped() {
+        let m = parse_schedules("M\t1\t65535=255,0000=0,2359=100,2400=50\n");
+        let s = &m["M"].steps;
+        assert!(s.iter().all(|x| x.minutes <= 1439 && x.pct <= 100));
+    }
+
+    #[test]
+    fn a_million_steps_are_capped() {
+        let line = format!("M\t1\t{}\n", vec!["0800=50"; 1_000_000].join(","));
+        let m = parse_schedules(&line);
+        assert_eq!(m["M"].steps.len(), MAX_STEPS);
+    }
+
+    #[test]
+    fn a_million_lines_are_capped() {
+        let text: String = (0..1_000_000).map(|i| format!("m{i}\t1\t0800=50\n")).collect();
+        assert!(parse_schedules(&text).len() <= 64);
+    }
+
+    #[test]
+    fn oversized_and_binary_files_are_refused() {
+        let dir = std::env::temp_dir().join(format!("lumo-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.txt");
+        std::fs::write(&big, vec![b'a'; (MAX_FILE_BYTES + 1) as usize]).unwrap();
+        assert!(read_small(&big).is_none());
+        let bin = dir.join("bin.txt");
+        std::fs::write(&bin, [0xFFu8, 0xFE, 0x00, 0x80, 0x81]).unwrap();
+        assert!(read_small(&bin).is_none());
+        let empty = dir.join("empty.txt");
+        std::fs::write(&empty, "").unwrap();
+        assert!(read_small(&empty).is_none());
+        assert!(read_small(&dir.join("missing.txt")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

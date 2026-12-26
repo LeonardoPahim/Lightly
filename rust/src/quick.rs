@@ -20,9 +20,7 @@ pub fn adjust(delta: i32) {
         let set = ddc::enumerate();
         for m in &set.0 {
             if let Some((cur, max)) = m.get(vcp::BRIGHTNESS) {
-                let step = (delta as i64 * max.max(1) as i64 / 100) as i32;
-                let next = (cur as i32 + step).clamp(0, max as i32) as u32;
-                m.set(vcp::BRIGHTNESS, next);
+                m.set(vcp::BRIGHTNESS, stepped(cur, max, delta));
             }
             if let Some(s) = m.read_sdr() {
                 m.set(vcp::SDR_WHITE, (s + delta).clamp(0, 100) as u32);
@@ -32,6 +30,37 @@ pub fn adjust(delta: i32) {
         BUSY.store(false, Ordering::Release);
         crate::ipc::notify();
     });
+}
+
+/// `cur` moved by `delta` percent of `max`, kept within 0..=max. `cur` and `max` come from the monitor, which
+/// may report anything (a glitch, a faulty KVM or a hostile device), so this must never overflow or panic.
+fn stepped(cur: u32, max: u32, delta: i32) -> u32 {
+    let max = max.max(1) as i64;
+    (cur as i64 + delta as i64 * max / 100).clamp(0, max) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stepped;
+
+    #[test]
+    fn normal_steps() {
+        assert_eq!(stepped(75, 100, 5), 80);
+        assert_eq!(stepped(98, 100, 5), 100);
+        assert_eq!(stepped(2, 100, -5), 0);
+        assert_eq!(stepped(50, 255, 10), 75);
+    }
+
+    #[test]
+    fn hostile_monitor_values_never_panic_or_overflow() {
+        for &max in &[0, 1, 100, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF] {
+            for &cur in &[0, 1, 100, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF] {
+                for &delta in &[-100, -5, 0, 5, 100] {
+                    assert!(stepped(cur, max, delta) as i64 <= max.max(1) as i64);
+                }
+            }
+        }
+    }
 }
 
 /// Registers the hotkeys. The manager must stay alive; returns None when the OS refuses

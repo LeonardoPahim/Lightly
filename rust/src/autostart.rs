@@ -83,9 +83,22 @@ mod imp {
             };
         }
         let Ok(exe) = std::env::current_exe() else { return false };
+        // Desktop Entry quoting: inside a quoted Exec argument `"`, `` ` ``, `$` and `\` are backslash-escaped, then the
+        // whole value is a string in which a backslash must be doubled; `%` starts a field code, so it is doubled.
+        let quoted: String = exe
+            .display()
+            .to_string()
+            .chars()
+            .flat_map(|c| match c {
+                '"' | '`' | '$' => vec!['\\', '\\', c],
+                '\\' => vec!['\\'; 4],
+                '%' => vec!['%', '%'],
+                '\n' | '\r' => vec![' '],
+                c => vec![c],
+            })
+            .collect();
         let text = format!(
-            "[Desktop Entry]\nType=Application\nName=Lumo\nComment=Monitor brightness and input control\nExec=\"{}\" --hidden\nIcon=lumo\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-            exe.display()
+            "[Desktop Entry]\nType=Application\nName=Lumo\nComment=Monitor brightness and input control\nExec=\"{quoted}\" --hidden\nIcon=lumo\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
         );
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);

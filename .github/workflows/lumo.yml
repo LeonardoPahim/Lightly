@@ -6,6 +6,10 @@ on:
   pull_request:
     paths: ["rust/**", ".github/workflows/lumo.yml"]
 
+# The token only needs to read the repository.
+permissions:
+  contents: read
+
 defaults:
   run:
     working-directory: rust

@@ -130,7 +130,8 @@ pub fn capabilities(h: Handle) -> Option<String> {
     let mut len = 0u32;
     // SAFETY: valid handle and out pointer; the buffer is `len` bytes.
     unsafe {
-        if GetCapabilitiesStringLength(h, &mut len) == 0 || len == 0 {
+        // The length comes from the monitor: refuse absurd sizes (DDC/CI capability offsets are 16 bits).
+        if GetCapabilitiesStringLength(h, &mut len) == 0 || len == 0 || len > 65_536 {
             return None;
         }
         let mut buf = vec![0u8; len as usize];
@@ -173,7 +174,7 @@ fn add_physical(hmonitor: Handle, list: &mut Vec<Found>) {
         let adapter = wide_to_string(&info.device);
 
         let mut count = 0u32;
-        if GetNumberOfPhysicalMonitorsFromHMONITOR(hmonitor, &mut count) == 0 || count == 0 {
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(hmonitor, &mut count) == 0 || count == 0 || count > 16 {
             return;
         }
         let mut arr: Vec<PhysicalMonitor> = (0..count).map(|_| std::mem::zeroed()).collect();
