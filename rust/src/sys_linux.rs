@@ -34,6 +34,24 @@ const HOST_TO_DISPLAY: u8 = 0x6E;
 /// Source address byte the display answers with (0x50 is the virtual host address), the start of reply checksums.
 const REPLY_CHECKSUM_SEED: u8 = 0x50;
 
+unsafe extern "C" {
+    fn flock(fd: i32, op: i32) -> i32;
+}
+
+/// Held while talking to a monitor: an exclusive lock on a file shared by the tray process and the window
+/// process, because two processes talking to a display at once make it drop requests.
+pub struct ProcessLock(#[allow(dead_code)] Option<File>);
+
+pub fn process_lock() -> ProcessLock {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let file = OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("brightwise-ddc.lock")).ok();
+    if let Some(f) = &file {
+        // LOCK_EX (blocking). SAFETY: flock on a descriptor we own; closing the file (drop) releases it.
+        unsafe { flock(f.as_raw_fd(), 2) };
+    }
+    ProcessLock(file)
+}
+
 /// Borrows the fd as a File without closing it afterwards.
 fn file(h: Handle) -> ManuallyDrop<File> {
     // SAFETY: `h` is an open fd owned by a Monitor until `release`.

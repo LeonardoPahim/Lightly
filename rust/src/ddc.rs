@@ -1,4 +1,4 @@
-﻿//! DDC/CI logic shared by every platform: the VCP tables, the capabilities parser, the write queue and
+//! DDC/CI logic shared by every platform: the VCP tables, the capabilities parser, the write queue and
 //! the global bus lock. The per-OS part (talking to the monitor) is the `sys` module.
 //! All traffic goes through one global lock: talking to two displays at once makes some of them drop requests.
 
@@ -119,6 +119,14 @@ pub mod vcp {
 
 static DDC_LOCK: Mutex<()> = Mutex::new(());
 
+/// In-process lock plus the cross-process one (tray process and window process share the bus).
+struct DdcGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>, #[allow(dead_code)] sys::ProcessLock);
+
+fn ddc_lock() -> DdcGuard {
+    let g = DDC_LOCK.lock().unwrap();
+    DdcGuard(g, sys::process_lock())
+}
+
 /// One physical monitor. Cheap to clone: clones share the handle and the write queue.
 #[derive(Clone)]
 pub struct Monitor {
@@ -190,7 +198,7 @@ impl Monitor {
 
     /// Reads (current, max); retries a few times because DDC reads fail sporadically.
     pub fn get(&self, code: u8) -> Option<(u32, u32)> {
-        let _g = DDC_LOCK.lock().unwrap();
+        let _g = ddc_lock();
         for _ in 0..3 {
             let h = self.handle()?;
             if let Some(v) = sys::get(h, code) {
@@ -207,7 +215,7 @@ impl Monitor {
             // Goes through the OS, not DDC: no lock and no retries needed.
             return crate::hdr::find(&self.inner.id).is_some_and(|t| crate::hdr::set_percent(&t, value as i32));
         }
-        let _g = DDC_LOCK.lock().unwrap();
+        let _g = ddc_lock();
         for _ in 0..3 {
             let Some(h) = self.handle() else { return false };
             if sys::set(h, code, value) {
@@ -257,7 +265,7 @@ impl Monitor {
         if let Some(text) = caps_cache::get(&self.name) {
             return Caps { map: parse_vcp(&text) };
         }
-        let _g = DDC_LOCK.lock().unwrap();
+        let _g = ddc_lock();
         let text = self.handle().and_then(sys::capabilities).unwrap_or_default();
         let map = parse_vcp(&text);
         if !map.is_empty() {
@@ -282,7 +290,7 @@ impl Monitor {
     }
 
     fn release(&self) {
-        let _g = DDC_LOCK.lock().unwrap();
+        let _g = ddc_lock();
         if let Some(h) = self.inner.handle.lock().unwrap().take() {
             sys::release(h);
         }

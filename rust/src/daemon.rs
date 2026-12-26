@@ -1,6 +1,6 @@
-//! The always-running part of Nitwise: tray icon, global hotkeys and the schedule. It loads no window
+//! The always-running part of Brightwise: tray icon, global hotkeys and the schedule. It loads no window
 //! toolkit and creates no GPU resources, so it stays small. The window is a separate process
-//! (`nitwise --window`) that this one starts on demand and that exits when the window is closed.
+//! (`brightwise --window`) that this one starts on demand and that exits when the window is closed.
 
 use std::process::{Child, Command};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -101,7 +101,7 @@ pub fn run(open_window: bool) {
 
 fn create_tray() -> Option<TrayIcon> {
     let menu = Menu::new();
-    let show_item = MenuItem::new("Show Nitwise", true, None);
+    let show_item = MenuItem::new("Show Brightwise", true, None);
     let refresh = MenuItem::new("Refresh monitors", true, None);
     let brighter = MenuItem::new("Brightness +5%  (Ctrl+Alt+Up)", true, None);
     let dimmer = MenuItem::new("Brightness -5%  (Ctrl+Alt+Down)", true, None);
@@ -135,14 +135,14 @@ fn create_tray() -> Option<TrayIcon> {
     TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("Nitwise")
+        .with_tooltip("Brightwise")
         .with_icon(load_icon()?)
         .build()
         .ok()
 }
 
 fn load_icon() -> Option<Icon> {
-    let dir = ico::IconDir::read(std::io::Cursor::new(include_bytes!("../assets/nitwise.ico").as_slice())).ok()?;
+    let dir = ico::IconDir::read(std::io::Cursor::new(include_bytes!("../assets/brightwise.ico").as_slice())).ok()?;
     // Prefer the 32px image (crisp at 100-150% scaling); otherwise the first one.
     let entry = dir.entries().iter().find(|e| e.width() == 32).or_else(|| dir.entries().first())?;
     let img = entry.decode().ok()?;
@@ -197,7 +197,7 @@ mod platform {
 
     /// False when another tray process already holds the mutex.
     pub fn become_only_instance() -> bool {
-        let name = wide("Local\\Nitwise.TrayProcess");
+        let name = wide("Local\\Brightwise.TrayProcess");
         // SAFETY: plain Win32 calls; the mutex handle is kept for the life of the process.
         unsafe {
             let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -218,7 +218,7 @@ mod platform {
     }
 
     pub fn focus_window() {
-        let title = wide("Nitwise");
+        let title = wide("Brightwise");
         // SAFETY: as above.
         unsafe {
             let h = FindWindowW(std::ptr::null(), title.as_ptr());
@@ -259,7 +259,7 @@ mod platform {
     /// False when another tray process holds the lock file.
     pub fn become_only_instance() -> bool {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let Ok(file) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("nitwise.lock")) else { return true };
+        let Ok(file) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("brightwise.lock")) else { return true };
         // LOCK_EX | LOCK_NB
         // SAFETY: flock on a descriptor we own; the file is leaked so the lock lasts as long as the process.
         let got = unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0;

@@ -533,6 +533,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "brightwise"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "global-hotkey",
+ "gpui",
+ "gpui_platform",
+ "ico",
+ "raw-window-handle",
+ "tray-icon",
+ "winresource",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3193,20 +3207,6 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
-
-[[package]]
-name = "nitwise"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "global-hotkey",
- "gpui",
- "gpui_platform",
- "ico",
- "raw-window-handle",
- "tray-icon",
- "winresource",
-]
 
 [[package]]
 name = "no_std_io2"

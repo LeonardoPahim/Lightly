@@ -1,10 +1,10 @@
-name: Nitwise
+name: Brightwise
 
 on:
   push:
-    paths: ["rust/**", ".github/workflows/nitwise.yml"]
+    paths: ["rust/**", ".github/workflows/brightwise.yml"]
   pull_request:
-    paths: ["rust/**", ".github/workflows/nitwise.yml"]
+    paths: ["rust/**", ".github/workflows/brightwise.yml"]
 
 defaults:
   run:
@@ -23,8 +23,8 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: nitwise-windows
-          path: rust/target/release/nitwise.exe
+          name: brightwise-windows
+          path: rust/target/release/brightwise.exe
 
   linux:
     runs-on: ubuntu-latest
@@ -43,5 +43,5 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: nitwise-linux
-          path: rust/target/release/nitwise
+          name: brightwise-linux
+          path: rust/target/release/brightwise

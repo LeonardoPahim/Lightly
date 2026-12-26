@@ -71,6 +71,39 @@ unsafe extern "system" {
     fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, len: *mut u32) -> i32;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateMutexW(attrs: *const c_void, owner: i32, name: *const u16) -> isize;
+    fn WaitForSingleObject(handle: isize, millis: u32) -> u32;
+    fn ReleaseMutex(handle: isize) -> i32;
+}
+
+/// Held while talking to a monitor: a named mutex shared by the tray process and the window process,
+/// because two processes talking to a display at once make it drop requests.
+pub struct ProcessLock(isize);
+
+pub fn process_lock() -> ProcessLock {
+    static MUTEX: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    let h = *MUTEX.get_or_init(|| {
+        let name = to_wide("Local\\Brightwise.DdcBus");
+        // SAFETY: valid NUL-terminated name; the handle lives as long as the process.
+        unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) }
+    });
+    // Wait at most 10 s so a hung process can't block the other one forever. 0 = acquired, 0x80 = abandoned (still ours).
+    // SAFETY: `h` is a valid mutex handle (or 0, which the wait rejects).
+    let got = h != 0 && matches!(unsafe { WaitForSingleObject(h, 10_000) }, 0 | 0x80);
+    ProcessLock(if got { h } else { 0 })
+}
+
+impl Drop for ProcessLock {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            // SAFETY: released on the thread that acquired it.
+            unsafe { ReleaseMutex(self.0) };
+        }
+    }
+}
+
 fn wide_to_string(w: &[u16]) -> String {
     let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
     String::from_utf16_lossy(&w[..end])

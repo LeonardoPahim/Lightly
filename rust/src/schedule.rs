@@ -1,4 +1,4 @@
-﻿//! Time-of-day brightness schedule, per monitor (meant for OLED care: e.g. 60 / 50 / 45 / 40 through the day).
+//! Time-of-day brightness schedule, per monitor (meant for OLED care: e.g. 60 / 50 / 45 / 40 through the day).
 //!
 //! A background thread sleeps until the next step is due (a condvar wait, capped at 5 minutes so clock
 //! changes and resume-from-sleep are noticed), applies the step that is current, and goes back to sleep.
@@ -129,7 +129,7 @@ pub fn config_dir() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
         .unwrap_or_default();
-    base.join("Nitwise")
+    base.join("Brightwise")
 }
 
 fn path() -> std::path::PathBuf {
@@ -138,7 +138,9 @@ fn path() -> std::path::PathBuf {
 
 /// One monitor per line: `name<TAB>1|0<TAB>HHMM=pct,HHMM=pct`.
 pub fn load() {
-    let Ok(text) = std::fs::read_to_string(path()) else { return };
+    // Before the rename to Brightwise the folder was called Nitwise: read a schedule saved there until a new one exists.
+    let old = config_dir().with_file_name("Nitwise").join("schedule.txt");
+    let Ok(text) = std::fs::read_to_string(path()).or_else(|_| std::fs::read_to_string(old)) else { return };
     let mut s = STATE.lock().unwrap();
     for line in text.lines() {
         let mut parts = line.split('\t');
