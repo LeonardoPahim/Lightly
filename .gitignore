@@ -1,2 +1,4 @@
 *.exe
 *.pdb
+rust/target/
+rust/installer/Output/

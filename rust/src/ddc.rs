@@ -1,0 +1,403 @@
+﻿//! DDC/CI logic shared by every platform: the VCP tables, the capabilities parser, the write queue and
+//! the global bus lock. The per-OS part (talking to the monitor) is the `sys` module.
+//! All traffic goes through one global lock: talking to two displays at once makes some of them drop requests.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::sys;
+
+/// VCP feature codes the app handles. `SDR_WHITE` is a pseudo code (not a real VCP feature).
+pub mod vcp {
+    pub const BRIGHTNESS: u8 = 0x10;
+    pub const CONTRAST: u8 = 0x12;
+    pub const COLOR_PRESET: u8 = 0x14;
+    pub const RED: u8 = 0x16;
+    pub const GREEN: u8 = 0x18;
+    pub const BLUE: u8 = 0x1A;
+    pub const INPUT: u8 = 0x60;
+    pub const TECHNOLOGY: u8 = 0xB6;
+    pub const PICTURE_MODE: u8 = 0xDC;
+    pub const SDR_WHITE: u8 = 0xFF;
+
+    pub const ALL: [u8; 8] = [BRIGHTNESS, CONTRAST, INPUT, COLOR_PRESET, RED, GREEN, BLUE, PICTURE_MODE];
+
+    pub fn label(code: u8) -> String {
+        match code {
+            BRIGHTNESS => "Brightness".into(),
+            CONTRAST => "Contrast".into(),
+            COLOR_PRESET => "Color preset".into(),
+            RED => "Red".into(),
+            GREEN => "Green".into(),
+            BLUE => "Blue".into(),
+            INPUT => "Input source".into(),
+            PICTURE_MODE => "Picture mode".into(),
+            SDR_WHITE => "SDR level".into(),
+            c => format!("0x{c:02X}"),
+        }
+    }
+
+    pub fn input_name(v: u32) -> Option<&'static str> {
+        Some(match v {
+            0x01 => "VGA 1",
+            0x02 => "VGA 2",
+            0x03 => "DVI 1",
+            0x04 => "DVI 2",
+            0x05 => "Composite 1",
+            0x06 => "Composite 2",
+            0x07 => "S-Video 1",
+            0x08 => "S-Video 2",
+            0x0C => "Component 1",
+            0x0D => "Component 2",
+            0x0E => "Component 3",
+            0x0F => "DisplayPort 1",
+            0x10 => "DisplayPort 2",
+            0x11 => "HDMI 1",
+            0x12 => "HDMI 2",
+            0x1B => "USB-C",
+            _ => return None,
+        })
+    }
+
+    pub const FALLBACK_INPUTS: [u32; 4] = [0x0F, 0x10, 0x11, 0x12];
+
+    pub fn preset_name(v: u32) -> Option<&'static str> {
+        Some(match v {
+            0x01 => "sRGB",
+            0x02 => "Native",
+            0x03 => "4000K",
+            0x04 => "5000K",
+            0x05 => "6500K",
+            0x06 => "7500K",
+            0x07 => "8200K",
+            0x08 => "9300K",
+            0x09 => "10000K",
+            0x0A => "11500K",
+            0x0B => "User 1",
+            0x0C => "User 2",
+            0x0D => "User 3",
+            _ => return None,
+        })
+    }
+
+    /// Approximate white point (0xRRGGBB) of a color-temperature preset, shown as a dot on its chip.
+    pub fn preset_swatch(v: u32) -> Option<u32> {
+        Some(match v {
+            0x03 => 0xFFC98A,
+            0x04 => 0xFFE0BD,
+            0x05 => 0xFFF6EC,
+            0x06 => 0xEEF2FF,
+            0x07 => 0xE0E9FF,
+            0x08 => 0xCFDDFF,
+            0x09 => 0xC4D5FF,
+            0x0A => 0xB8CCFF,
+            _ => return None,
+        })
+    }
+
+    pub fn mode_name(v: u32) -> Option<&'static str> {
+        Some(match v {
+            0x00 => "Standard",
+            0x01 => "Productivity",
+            0x02 => "Mixed",
+            0x03 => "Movie",
+            0x04 => "User",
+            0x05 => "Games",
+            0x06 => "Sports",
+            0x07 => "Professional",
+            0x08 => "Standard (mid power)",
+            0x09 => "Standard (low power)",
+            0x0A => "Demo",
+            0xF0 => "Dynamic contrast",
+            _ => return None,
+        })
+    }
+}
+
+static DDC_LOCK: Mutex<()> = Mutex::new(());
+
+/// One physical monitor. Cheap to clone: clones share the handle and the write queue.
+#[derive(Clone)]
+pub struct Monitor {
+    inner: Arc<Inner>,
+    pub name: String,
+}
+
+struct Inner {
+    handle: Mutex<Option<sys::Handle>>,
+    id: String,
+    pending: Mutex<BTreeMap<u8, u32>>,
+    draining: AtomicBool,
+    on_failed: Mutex<Option<Arc<dyn Fn(u8) + Send + Sync>>>,
+}
+
+pub struct Caps {
+    /// code -> listed values, from the `vcp(...)` section of the capabilities string.
+    pub map: HashMap<u8, Vec<u32>>,
+}
+
+impl Monitor {
+    /// Platform identifier of the display: the GDI device name on Windows, the DRM connector on Linux.
+    pub fn id(&self) -> &str {
+        &self.inner.id
+    }
+
+    pub fn on_set_failed(&self, f: impl Fn(u8) + Send + Sync + 'static) {
+        *self.inner.on_failed.lock().unwrap() = Some(Arc::new(f));
+    }
+
+    fn handle(&self) -> Option<sys::Handle> {
+        *self.inner.handle.lock().unwrap()
+    }
+
+    /// Reads (current, max); retries a few times because DDC reads fail sporadically.
+    pub fn get(&self, code: u8) -> Option<(u32, u32)> {
+        let _g = DDC_LOCK.lock().unwrap();
+        for _ in 0..3 {
+            let h = self.handle()?;
+            if let Some(v) = sys::get(h, code) {
+                return Some(v);
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        None
+    }
+
+    /// Writes one value now (blocking, with retries). Use `enqueue` for slider drags.
+    pub fn set(&self, code: u8, value: u32) -> bool {
+        if code == vcp::SDR_WHITE {
+            // Goes through the OS, not DDC: no lock and no retries needed.
+            return crate::hdr::find(&self.inner.id).is_some_and(|t| crate::hdr::set_percent(&t, value as i32));
+        }
+        let _g = DDC_LOCK.lock().unwrap();
+        for _ in 0..3 {
+            let Some(h) = self.handle() else { return false };
+            if sys::set(h, code, value) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        false
+    }
+
+    /// Queues a write; while a slider is dragged only the latest value per code is sent.
+    pub fn enqueue(&self, code: u8, value: u32) {
+        self.inner.pending.lock().unwrap().insert(code, value);
+        if self.inner.draining.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let me = self.clone();
+        thread::spawn(move || me.drain());
+    }
+
+    fn drain(&self) {
+        loop {
+            let next = {
+                let mut p = self.inner.pending.lock().unwrap();
+                match p.pop_first() {
+                    Some(e) => e,
+                    None => {
+                        // Cleared while still holding the queue lock, so a concurrent enqueue either
+                        // sees its entry popped here or sees draining == false and starts a new drain.
+                        self.inner.draining.store(false, Ordering::Release);
+                        return;
+                    }
+                }
+            };
+            if !self.set(next.0, next.1) {
+                let cb = self.inner.on_failed.lock().unwrap().clone();
+                if let Some(cb) = cb {
+                    cb(next.0);
+                }
+            }
+        }
+    }
+
+    pub fn load_caps(&self) -> Caps {
+        let _g = DDC_LOCK.lock().unwrap();
+        let text = self.handle().and_then(sys::capabilities).unwrap_or_default();
+        Caps { map: parse_vcp(&text) }
+    }
+
+    /// Display technology (MCCS VCP 0xB6): 3 TFT, 4 LCD, 5 plasma, 6 OLED, ... None when the monitor does not answer.
+    pub fn technology(&self) -> Option<u32> {
+        self.get(vcp::TECHNOLOGY).map(|(cur, _)| cur & 0xFF)
+    }
+
+    /// SDR content brightness (0-100) while HDR is on, or None when this display isn't in HDR.
+    pub fn read_sdr(&self) -> Option<i32> {
+        let t = crate::hdr::find(&self.inner.id)?;
+        if !crate::hdr::is_active(&t) {
+            return None;
+        }
+        let p = crate::hdr::get_percent(&t);
+        (p >= 0).then_some(p)
+    }
+
+    fn release(&self) {
+        let _g = DDC_LOCK.lock().unwrap();
+        if let Some(h) = self.inner.handle.lock().unwrap().take() {
+            sys::release(h);
+        }
+    }
+}
+
+/// Owns the handles of one enumeration; releases them on drop.
+pub struct MonitorSet(pub Vec<Monitor>);
+
+impl Drop for MonitorSet {
+    fn drop(&mut self) {
+        for m in &self.0 {
+            m.release();
+        }
+    }
+}
+
+/// Parses "vcp(10 12 14(05 06 08) 60(0F 11 12))". Some monitors omit spaces ("vcp(021012...)"),
+/// so every hex token is read as 2-digit pairs.
+pub fn parse_vcp(caps: &str) -> HashMap<u8, Vec<u32>> {
+    let mut map: HashMap<u8, Vec<u32>> = HashMap::new();
+    let lower = caps.to_ascii_lowercase();
+    let Some(start) = lower.find("vcp(") else { return map };
+    let b = caps.as_bytes();
+    let (mut i, mut depth, mut last): (usize, i32, Option<u8>) = (start + 4, 1, None);
+    while i < b.len() && depth > 0 {
+        let c = b[i];
+        if c == b'(' {
+            depth += 1;
+            i += 1;
+        } else if c == b')' {
+            depth -= 1;
+            i += 1;
+        } else if !c.is_ascii_hexdigit() {
+            i += 1;
+        } else {
+            let s = i;
+            while i < b.len() && b[i].is_ascii_hexdigit() {
+                i += 1;
+            }
+            let mut p = s;
+            while p + 1 < i {
+                let v = u8::from_str_radix(&caps[p..p + 2], 16).unwrap_or(0);
+                if depth == 1 {
+                    last = Some(v);
+                    map.entry(v).or_default();
+                } else if depth == 2 {
+                    if let Some(l) = last {
+                        let list = map.entry(l).or_default();
+                        if !list.contains(&(v as u32)) {
+                            list.push(v as u32);
+                        }
+                    }
+                }
+                p += 2;
+            }
+        }
+    }
+    map
+}
+
+/// The monitor name descriptor (tag 0xFC) of an EDID block, e.g. "VG279QM".
+pub fn edid_monitor_name(edid: &[u8]) -> Option<String> {
+    if edid.len() < 128 {
+        return None;
+    }
+    for o in [54usize, 72, 90, 108] {
+        if edid[o] != 0 || edid[o + 1] != 0 || edid[o + 3] != 0xFC {
+            continue;
+        }
+        let s: String = edid[o + 5..o + 18].iter().take_while(|&&c| c != b'\n').map(|&c| c as char).collect();
+        let s = s.trim().to_string();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// Why no monitor could be opened (Linux: missing i2c permissions / module), for the status line.
+pub fn hint() -> Option<String> {
+    sys::hint()
+}
+
+/// Opens every physical monitor. On Windows the first handles a process opens can be dead for some displays
+/// (seen on the Gigabyte M34WQ); opening and closing one set first avoids that.
+pub fn enumerate() -> MonitorSet {
+    static WARMED: AtomicBool = AtomicBool::new(false);
+    if !WARMED.swap(true, Ordering::AcqRel) {
+        drop(build_set());
+    }
+    build_set()
+}
+
+fn build_set() -> MonitorSet {
+    let mut list: Vec<Monitor> = sys::enumerate()
+        .into_iter()
+        .map(|f| Monitor {
+            name: f.name,
+            inner: Arc::new(Inner {
+                handle: Mutex::new(Some(f.handle)),
+                id: f.id,
+                pending: Mutex::new(BTreeMap::new()),
+                draining: AtomicBool::new(false),
+                on_failed: Mutex::new(None),
+            }),
+        })
+        .collect();
+
+    // Two identical models get numbered so they can be told apart.
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for m in &list {
+        *seen.entry(m.name.clone()).or_default() += 1;
+    }
+    let mut n: HashMap<String, usize> = HashMap::new();
+    for m in &mut list {
+        if seen[&m.name] < 2 {
+            continue;
+        }
+        let base = m.name.clone();
+        let k = n.entry(base.clone()).or_default();
+        *k += 1;
+        m.name = format!("{base} ({k})");
+    }
+    MonitorSet(list)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_capabilities_string() {
+        let m = parse_vcp("(prot(monitor)type(lcd)model(X)cmds(01 02)vcp(10 12 14(05 06 08) 60(0F 11 12))mccs_ver(2.2))");
+        assert!(m.contains_key(&0x10) && m.contains_key(&0x12));
+        assert_eq!(m[&0x14], vec![5, 6, 8]);
+        assert_eq!(m[&0x60], vec![0x0F, 0x11, 0x12]);
+    }
+
+    #[test]
+    fn parses_a_string_without_spaces() {
+        let m = parse_vcp("vcp(021012 14(0508))");
+        assert!(m.contains_key(&0x02) && m.contains_key(&0x10) && m.contains_key(&0x12));
+        assert_eq!(m[&0x14], vec![5, 8]);
+    }
+
+    #[test]
+    fn no_vcp_section_gives_an_empty_map() {
+        assert!(parse_vcp("(prot(monitor))").is_empty());
+    }
+
+    #[test]
+    fn reads_the_monitor_name_from_an_edid() {
+        let mut edid = vec![0u8; 128];
+        edid[54..59].copy_from_slice(&[0, 0, 0, 0xFC, 0]);
+        edid[59..66].copy_from_slice(b"VG279QM");
+        edid[66] = b'\n';
+        assert_eq!(edid_monitor_name(&edid).as_deref(), Some("VG279QM"));
+        assert_eq!(edid_monitor_name(&[0u8; 64]), None);
+    }
+}

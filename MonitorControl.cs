@@ -71,6 +71,7 @@ namespace MonitorControl
     {
         public IntPtr Handle;
         public string Name;
+        public string GdiDevice = "";   // e.g. \\.\DISPLAY1, used to match the display-config (HDR) target
         public string Caps = "";
         public Dictionary<int, List<int>> CapsMap = new Dictionary<int, List<int>>();
         public event Action<byte> SetFailed;
@@ -95,8 +96,22 @@ namespace MonitorControl
             return false;
         }
 
+        // SDR content brightness while HDR is on, or -1 when this display isn't in HDR (or it can't be read).
+        public int ReadSdr()
+        {
+            Hdr.Target t = Hdr.Find(GdiDevice);
+            if (t == null || !Hdr.IsActive(t)) return -1;
+            return Hdr.GetPercent(t);
+        }
+
         bool Set(byte code, uint value)
         {
+            // Not a DDC write: goes through Windows, so no ddcLock and no retries needed.
+            if (code == Vcp.SdrWhite)
+            {
+                Hdr.Target t = Hdr.Find(GdiDevice);
+                return t != null && Hdr.SetPercent(t, (int)value);
+            }
             lock (ddcLock)
             {
                 for (int i = 0; i < 3; i++)
@@ -259,6 +274,7 @@ namespace MonitorControl
                 if (string.IsNullOrEmpty(name)) name = "Monitor";
                 Monitor m = new Monitor();
                 m.Handle = arr[i].hPhysicalMonitor;
+                m.GdiDevice = info.szDevice;
                 m.Name = name;
                 list.Add(m);
             }
@@ -309,6 +325,124 @@ namespace MonitorControl
         }
     }
 
+    // HDR state and Windows' "SDR content brightness" (the SDR white level), via the display-config API.
+    // While HDR is on, many monitors lock their own brightness, so this is the level that matters then.
+    // The setter uses an undocumented packet type (the same one Windows Settings uses), so every call is guarded.
+    static class Hdr
+    {
+        public class Target { public uint Low; public int High; public uint Id; }
+
+        const int MinNits = 80, NitsPerPercent = 4;   // Windows maps its 0-100 slider to 80-480 nits
+
+        [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+        [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint paths, [Out] byte[] pathInfo, ref uint modes, [Out] byte[] modeInfo, IntPtr topology);
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(IntPtr packet);
+        [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(IntPtr packet);
+
+        // Every packet starts with a header: type, size, adapter LUID (low, high), target/source id.
+        static IntPtr Packet(int type, int size, uint low, int high, uint id)
+        {
+            IntPtr p = Marshal.AllocHGlobal(size);
+            for (int i = 0; i < size; i++) Marshal.WriteByte(p, i, 0);
+            Marshal.WriteInt32(p, 0, type);
+            Marshal.WriteInt32(p, 4, size);
+            Marshal.WriteInt32(p, 8, unchecked((int)low));
+            Marshal.WriteInt32(p, 12, high);
+            Marshal.WriteInt32(p, 16, unchecked((int)id));
+            return p;
+        }
+
+        // Finds the active display-config path whose GDI name (e.g. \\.\DISPLAY1) matches, returning its target.
+        public static Target Find(string gdiDevice)
+        {
+            if (string.IsNullOrEmpty(gdiDevice)) return null;
+            try
+            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    uint np, nm;
+                    if (GetDisplayConfigBufferSizes(2 /* QDC_ONLY_ACTIVE_PATHS */, out np, out nm) != 0) return null;
+                    byte[] paths = new byte[np * 72], modes = new byte[nm * 64];
+                    int r = QueryDisplayConfig(2, ref np, paths, ref nm, modes, IntPtr.Zero);
+                    if (r == 122) continue;   // ERROR_INSUFFICIENT_BUFFER: the topology changed, ask again
+                    if (r != 0) return null;
+                    for (int i = 0; i < np; i++)
+                    {
+                        int o = i * 72;   // DISPLAYCONFIG_PATH_INFO: source (adapter, id) first, target from offset 20
+                        IntPtr p = Packet(1 /* GET_SOURCE_NAME */, 84, BitConverter.ToUInt32(paths, o), BitConverter.ToInt32(paths, o + 4), BitConverter.ToUInt32(paths, o + 8));
+                        try
+                        {
+                            if (DisplayConfigGetDeviceInfo(p) != 0) continue;
+                            string name = Marshal.PtrToStringUni(new IntPtr(p.ToInt64() + 20));
+                            if (!string.Equals(name, gdiDevice, StringComparison.OrdinalIgnoreCase)) continue;
+                            Target t = new Target();
+                            t.Low = BitConverter.ToUInt32(paths, o + 20);
+                            t.High = BitConverter.ToInt32(paths, o + 24);
+                            t.Id = BitConverter.ToUInt32(paths, o + 28);
+                            return t;
+                        }
+                        finally { Marshal.FreeHGlobal(p); }
+                    }
+                    return null;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static bool IsActive(Target t)
+        {
+            try
+            {
+                // Windows 11 24H2+: reports the active color mode directly (0 SDR, 1 WCG, 2 HDR).
+                IntPtr p = Packet(15, 36, t.Low, t.High, t.Id);
+                try { if (DisplayConfigGetDeviceInfo(p) == 0) return Marshal.ReadInt32(p, 32) == 2; }
+                finally { Marshal.FreeHGlobal(p); }
+                // Older: the "advanced color enabled" bit.
+                p = Packet(9, 32, t.Low, t.High, t.Id);
+                try { if (DisplayConfigGetDeviceInfo(p) == 0) return (Marshal.ReadInt32(p, 20) & 2) != 0; }
+                finally { Marshal.FreeHGlobal(p); }
+            }
+            catch { }
+            return false;
+        }
+
+        // SDR content brightness as 0-100, or -1 when unavailable.
+        public static int GetPercent(Target t)
+        {
+            try
+            {
+                IntPtr p = Packet(11 /* GET_SDR_WHITE_LEVEL */, 24, t.Low, t.High, t.Id);
+                try
+                {
+                    if (DisplayConfigGetDeviceInfo(p) != 0) return -1;
+                    double nits = Marshal.ReadInt32(p, 20) * 80.0 / 1000.0;   // 1000 = 80 nits
+                    return Math.Max(0, Math.Min(100, (int)Math.Round((nits - MinNits) / NitsPerPercent)));
+                }
+                finally { Marshal.FreeHGlobal(p); }
+            }
+            catch { return -1; }
+        }
+
+        public static bool SetPercent(Target t, int percent)
+        {
+            try
+            {
+                percent = Math.Max(0, Math.Min(100, percent));
+                int level = (MinNits + percent * NitsPerPercent) * 1000 / 80;
+                IntPtr p = Packet(unchecked((int)0xFFFFFFEE) /* SET_SDR_WHITE_LEVEL */, 28, t.Low, t.High, t.Id);
+                try
+                {
+                    Marshal.WriteInt32(p, 20, level);
+                    Marshal.WriteByte(p, 24, 1);   // finalValue: apply rather than preview
+                    return DisplayConfigSetDeviceInfo(p) == 0;
+                }
+                finally { Marshal.FreeHGlobal(p); }
+            }
+            catch { return false; }
+        }
+    }
+
     class Item
     {
         public int Value;
@@ -323,6 +457,9 @@ namespace MonitorControl
     {
         public const byte Brightness = 0x10, Contrast = 0x12, ColorPreset = 0x14,
             RedGain = 0x16, GreenGain = 0x18, BlueGain = 0x1A, Input = 0x60, PictureMode = 0xDC;
+
+        // Pseudo code (not a real VCP feature): Windows' SDR content brightness, shown only while HDR is on.
+        public const byte SdrWhite = 0xFF;
 
         public static readonly byte[] All = { Brightness, Contrast, Input, ColorPreset, RedGain, GreenGain, BlueGain, PictureMode };
 
@@ -370,6 +507,7 @@ namespace MonitorControl
                 case BlueGain: return "Blue";
                 case Input: return "Input source";
                 case PictureMode: return "Picture mode";
+                case SdrWhite: return "SDR level";
             }
             return "0x" + code.ToString("X2");
         }
@@ -937,6 +1075,12 @@ namespace MonitorControl
 
             ClearCards();
             Card display = new Card("Display", Theme.GlyphBrightness);
+            if (vals.ContainsKey(Vcp.SdrWhite))
+            {
+                display.Controls.Add(new MessageRow("HDR is on for this display. Many monitors lock their own brightness in HDR, " +
+                    "so Brightness may have no visible effect. SDR level is Windows' SDR content brightness (80-480 nits)."));
+                AddSlider(display, vals, Vcp.SdrWhite, Theme.Accent);
+            }
             AddSlider(display, vals, Vcp.Brightness, Theme.Accent);
             AddSlider(display, vals, Vcp.Contrast, Theme.Accent);
 
@@ -1253,13 +1397,16 @@ namespace MonitorControl
                     uint cur, max;
                     if (m.TryGet(code, out cur, out max)) vals[code] = new uint[] { cur, max };
                 }
+                bool noDdc = vals.Count == 0;
+                int sdr = m.ReadSdr();
+                if (sdr >= 0) vals[Vcp.SdrWhite] = new uint[] { (uint)sdr, 100 };
                 try
                 {
                     BeginInvoke((MethodInvoker)delegate
                     {
                         if (page.IsDisposed) return;
                         // A monitor that doesn't answer the first time usually does after reopening its handle.
-                        if (readCaps && vals.Count == 0 && !autoRetried)
+                        if (readCaps && noDdc && !autoRetried)
                         {
                             autoRetried = true;
                             page.ShowMessage("Reading monitor", "No answer yet from " + m.Name + ", retrying...");
@@ -1318,6 +1465,8 @@ namespace MonitorControl
                 m.LoadCaps();
                 Console.WriteLine(m.Name);
                 Console.WriteLine("  caps: " + (m.Caps.Length > 0 ? m.Caps : "(none)"));
+                int sdr = m.ReadSdr();
+                Console.WriteLine("  HDR: " + (sdr >= 0 ? "on, SDR level " + sdr : "off / not available"));
                 foreach (byte code in Vcp.All)
                 {
                     uint cur, max;

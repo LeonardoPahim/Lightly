@@ -1,0 +1,58 @@
+//! Quick brightness steps for every monitor at once, from the tray menu and the global hotkeys
+//! (Ctrl+Alt+Up / Ctrl+Alt+Down). Works without the window being open.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+
+use crate::ddc::{self, vcp};
+use crate::{Msg, tray};
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Raises or lowers brightness by `delta` percent on every monitor (and the SDR level where HDR is on).
+/// Runs on its own thread; key repeat while one pass is still running is dropped instead of queued.
+pub fn adjust(delta: i32) {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let set = ddc::enumerate();
+        for m in &set.0 {
+            if let Some((cur, max)) = m.get(vcp::BRIGHTNESS) {
+                let step = (delta as i64 * max.max(1) as i64 / 100) as i32;
+                let next = (cur as i32 + step).clamp(0, max as i32) as u32;
+                m.set(vcp::BRIGHTNESS, next);
+            }
+            if let Some(s) = m.read_sdr() {
+                m.set(vcp::SDR_WHITE, (s + delta).clamp(0, 100) as u32);
+            }
+        }
+        drop(set);
+        BUSY.store(false, Ordering::Release);
+        tray::send(Msg::Refresh);
+    });
+}
+
+/// Registers the hotkeys. The manager must stay alive; returns None when the OS refuses
+/// (for example Wayland has no global hotkeys, or another app owns the combination).
+pub fn register_hotkeys() -> Option<GlobalHotKeyManager> {
+    let manager = GlobalHotKeyManager::new().ok()?;
+    let up = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::ArrowUp);
+    let down = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::ArrowDown);
+    manager.register(up).ok()?;
+    manager.register(down).ok()?;
+    let (up_id, down_id) = (up.id(), down.id());
+    GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+        if e.state != HotKeyState::Pressed {
+            return;
+        }
+        if e.id == up_id {
+            adjust(5);
+        } else if e.id == down_id {
+            adjust(-5);
+        }
+    }));
+    Some(manager)
+}

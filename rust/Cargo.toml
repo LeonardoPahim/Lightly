@@ -1,0 +1,31 @@
+[package]
+name = "nitwise"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+async-channel = "2.5.0"
+global-hotkey = "0.11.0"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+ico = "0.6.0"
+raw-window-handle = "0.6"
+
+# Windows: the native notification area. Elsewhere: StatusNotifierItem over D-Bus (no GTK needed).
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.28.0"
+
+[target.'cfg(not(windows))'.dependencies]
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[build-dependencies]
+winresource = "0.1.34"
+
+
