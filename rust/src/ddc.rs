@@ -1,9 +1,11 @@
 //! DDC/CI logic shared by every platform: the VCP tables, the capabilities parser, the write queue and
 //! the global bus lock. The per-OS part (talking to the monitor) is the `sys` module.
-//! All traffic goes through one global lock: talking to two displays at once makes some of them drop requests.
+//! All traffic goes through one global lock: talking to two displays at once makes some of them drop requests,
+//! and measured no faster (the graphics driver queues the requests anyway). A read takes about 60 ms, nearly all
+//! of it waiting the protocol requires, so the way to be fast is to read less and to read what matters first.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -127,6 +129,23 @@ fn ddc_lock() -> DdcGuard {
     DdcGuard(g, sys::process_lock())
 }
 
+/// Writes waiting for the bus. Reads let them go first, so a slider responds while a page is still loading.
+static WAITING_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+fn ddc_lock_for_write() -> DdcGuard {
+    WAITING_WRITES.fetch_add(1, Ordering::AcqRel);
+    let g = ddc_lock();
+    WAITING_WRITES.fetch_sub(1, Ordering::AcqRel);
+    g
+}
+
+fn ddc_lock_for_read() -> DdcGuard {
+    while WAITING_WRITES.load(Ordering::Acquire) > 0 {
+        thread::sleep(Duration::from_millis(2));
+    }
+    ddc_lock()
+}
+
 /// One physical monitor. Cheap to clone: clones share the handle and the write queue.
 #[derive(Clone)]
 pub struct Monitor {
@@ -142,39 +161,44 @@ struct Inner {
     on_failed: Mutex<Option<Arc<dyn Fn(u8) + Send + Sync>>>,
 }
 
-/// On-disk cache of capabilities strings: `caps.txt` next to the schedule, one `name<TAB>string` per line.
-mod caps_cache {
+/// On-disk cache of what never changes for a monitor: the capabilities string (`caps.txt`) and the display
+/// technology (`tech.txt`), next to the schedule, one `name<TAB>value` per line.
+mod cache {
     use std::collections::BTreeMap;
 
-    fn path() -> std::path::PathBuf {
-        crate::schedule::config_dir().join("caps.txt")
+    pub const CAPS: &str = "caps.txt";
+    pub const TECH: &str = "tech.txt";
+
+    fn path(file: &str) -> std::path::PathBuf {
+        crate::schedule::config_dir().join(file)
     }
 
-    fn read() -> BTreeMap<String, String> {
-        let text = crate::schedule::read_small(&path()).unwrap_or_default();
+    fn read(file: &str) -> BTreeMap<String, String> {
+        let text = crate::schedule::read_small(&path(file)).unwrap_or_default();
         text.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
-    pub fn get(name: &str) -> Option<String> {
-        read().remove(name)
+    pub fn get(file: &str, name: &str) -> Option<String> {
+        read(file).remove(name)
     }
 
-    pub fn put(name: &str, text: &str) {
-        let mut all = read();
+    pub fn put(file: &str, name: &str, text: &str) {
+        let mut all = read(file);
         all.insert(name.to_string(), text.replace(['\t', '\r', '\n'], " "));
         let out: String = all.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
         let _ = std::fs::create_dir_all(crate::schedule::config_dir());
-        let _ = std::fs::write(path(), out);
+        let _ = std::fs::write(path(file), out);
     }
 
     pub fn clear() {
-        let _ = std::fs::remove_file(path());
+        let _ = std::fs::remove_file(path(CAPS));
+        let _ = std::fs::remove_file(path(TECH));
     }
 }
 
-/// Drops the cached capabilities so the next read asks the monitors again (Refresh button / tray item).
+/// Drops the cached capabilities and technology so the next read asks the monitors again (Refresh button / tray item).
 pub fn forget_caps() {
-    caps_cache::clear();
+    cache::clear();
 }
 
 pub struct Caps {
@@ -198,13 +222,19 @@ impl Monitor {
 
     /// Reads (current, max); retries a few times because DDC reads fail sporadically.
     pub fn get(&self, code: u8) -> Option<(u32, u32)> {
-        let _g = ddc_lock();
-        for _ in 0..3 {
-            let h = self.handle()?;
-            if let Some(v) = sys::get(h, code) {
+        self.get_tries(code, 3)
+    }
+
+    /// `get` with a chosen number of attempts: one is enough for a code the monitor doesn't claim to support.
+    pub fn get_tries(&self, code: u8, tries: u32) -> Option<(u32, u32)> {
+        let _g = ddc_lock_for_read();
+        for i in 0..tries {
+            if i > 0 {
+                thread::sleep(Duration::from_millis(40));
+            }
+            if let Some(v) = sys::get(self.handle()?, code) {
                 return Some(v);
             }
-            thread::sleep(Duration::from_millis(40));
         }
         None
     }
@@ -215,7 +245,7 @@ impl Monitor {
             // Goes through the OS, not DDC: no lock and no retries needed.
             return crate::hdr::find(&self.inner.id).is_some_and(|t| crate::hdr::set_percent(&t, value as i32));
         }
-        let _g = ddc_lock();
+        let _g = ddc_lock_for_write();
         for _ in 0..3 {
             let Some(h) = self.handle() else { return false };
             if sys::set(h, code, value) {
@@ -262,21 +292,27 @@ impl Monitor {
     /// The monitor's capabilities. The string never changes for a given monitor but takes seconds to read
     /// over DDC/CI, so it is cached on disk by name; Refresh (`forget_caps`) drops the cache.
     pub fn load_caps(&self) -> Caps {
-        if let Some(text) = caps_cache::get(&self.name) {
+        if let Some(text) = cache::get(cache::CAPS, &self.name) {
             return Caps { map: parse_vcp(&text) };
         }
         let _g = ddc_lock();
         let text = self.handle().and_then(sys::capabilities).unwrap_or_default();
         let map = parse_vcp(&text);
         if !map.is_empty() {
-            caps_cache::put(&self.name, &text);
+            cache::put(cache::CAPS, &self.name, &text);
         }
         Caps { map }
     }
 
     /// Display technology (MCCS VCP 0xB6): 3 TFT, 4 LCD, 5 plasma, 6 OLED, ... None when the monitor does not answer.
     pub fn technology(&self) -> Option<u32> {
-        self.get(vcp::TECHNOLOGY).map(|(cur, _)| cur & 0xFF)
+        if let Some(t) = cache::get(cache::TECH, &self.name).and_then(|t| t.parse().ok()) {
+            return Some(t);
+        }
+        let t = self.get(vcp::TECHNOLOGY).map(|(cur, _)| cur & 0xFF)?;
+        let _g = ddc_lock(); // also keeps the two processes from rewriting the cache file at once
+        cache::put(cache::TECH, &self.name, &t.to_string());
+        Some(t)
     }
 
     /// SDR content brightness (0-100) while HDR is on, or None when this display isn't in HDR.

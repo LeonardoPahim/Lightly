@@ -70,7 +70,19 @@ pub enum Msg {
     Quit,
     Status(String),
     ReloadPage(usize),
-    Loaded { generation: u64, index: usize, first: bool, caps: HashMap<u8, Vec<u32>>, vals: HashMap<u8, (u32, u32)>, sdr: Option<i32>, tech: Option<u32> },
+    /// Something else changed the brightness (schedule, hotkeys): re-read just that.
+    ReloadBrightness,
+    Loaded { generation: u64, index: usize, first: bool, stage: Stage, caps: HashMap<u8, Vec<u32>>, vals: HashMap<u8, (u32, u32)>, sdr: Option<i32>, tech: Option<u32> },
+}
+
+/// Which part of a monitor's values a `Msg::Loaded` carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Brightness and SDR level only, sent ahead so the page is usable at once.
+    Quick,
+    /// Everything except what a `Quick` before it already delivered.
+    Rest,
+    All,
 }
 
 enum PageState {
@@ -89,6 +101,8 @@ struct Page {
     sdr: Option<i32>,
     /// MCCS display technology (VCP B6): 6 = OLED.
     tech: Option<u32>,
+    /// False until everything was read once (brightness is shown before that).
+    complete: bool,
 }
 
 type OnChange = Rc<dyn Fn(&mut Root, u32, &mut Context<Root>)>;
@@ -204,13 +218,14 @@ impl Root {
                 self.status = s;
                 cx.notify();
             }
-            Msg::ReloadPage(i) => self.load_page(i, false, cx),
-            Msg::Loaded { generation, index, first, caps, vals, sdr, tech } => {
+            Msg::ReloadPage(i) => self.load_pages(vec![i], false),
+            Msg::ReloadBrightness => self.reload_brightness(),
+            Msg::Loaded { generation, index, first, stage, caps, vals, sdr, tech } => {
                 if generation != self.generation || index >= self.pages.len() {
                     return;
                 }
                 // A monitor that doesn't answer the first time usually does after reopening its handle.
-                if first && vals.is_empty() && !self.auto_retried {
+                if first && stage == Stage::All && vals.is_empty() && !self.auto_retried {
                     self.auto_retried = true;
                     self.pages[index].state = PageState::Loading(format!("No answer yet from {}, retrying...", self.pages[index].name));
                     let tx = self.tx.clone();
@@ -223,12 +238,15 @@ impl Root {
                 }
                 let dragging = self.drag.clone();
                 let p = &mut self.pages[index];
-                if first {
+                if first && stage != Stage::Quick {
                     p.caps = caps;
                     p.tech = tech;
+                    p.complete = true;
                 }
-                p.sdr = sdr;
-                if vals.is_empty() && sdr.is_none() {
+                if stage != Stage::Rest && dragging.as_deref() != Some(format!("v{}", vcp::SDR_WHITE).as_str()) {
+                    p.sdr = sdr;
+                }
+                if stage == Stage::All && vals.is_empty() && sdr.is_none() {
                     p.state = PageState::NoResponse;
                 } else {
                     // Keep the value being dragged; everything else follows the monitor.
@@ -248,7 +266,10 @@ impl Root {
         let keep = self.selected;
         self.generation += 1;
         self.pages.clear();
-        self.set = None;
+        // Releasing the handles waits for the bus, which can be busy for seconds: never on the UI thread.
+        if let Some(old) = self.set.take() {
+            thread::spawn(move || drop(old));
+        }
         self.status.clear();
 
         let set = ddc::enumerate();
@@ -269,37 +290,75 @@ impl Root {
                 vals: HashMap::new(),
                 sdr: None,
                 tech: None,
+                complete: false,
             });
         }
         self.set = Some(set);
         self.selected = keep.min(self.pages.len().saturating_sub(1));
-        for i in 0..self.pages.len() {
-            self.load_page(i, true, cx);
-        }
+        // The page on screen first.
+        let mut order: Vec<usize> = (0..self.pages.len()).collect();
+        order.sort_by_key(|&i| i != self.selected);
+        self.load_pages(order, true);
         cx.notify();
     }
 
-    /// Reads a monitor on a worker thread; the result comes back as Msg::Loaded.
-    fn load_page(&mut self, index: usize, first: bool, _cx: &mut Context<Self>) {
-        let Some(p) = self.pages.get(index) else { return };
-        let (m, tx, generation) = (p.monitor.clone(), self.tx.clone(), self.generation);
-        let known_caps = p.caps.clone();
+    /// Reads monitors on one worker thread, in the given order; the results come back as Msg::Loaded.
+    /// On the first load every monitor's brightness is read before anything else.
+    fn load_pages(&self, order: Vec<usize>, first: bool) {
+        let (tx, generation) = (self.tx.clone(), self.generation);
+        let jobs: Vec<_> = order.into_iter().filter_map(|i| self.pages.get(i).map(|p| (i, p.monitor.clone(), p.caps.clone()))).collect();
         thread::spawn(move || {
-            let caps = if first { m.load_caps().map } else { known_caps };
-            let mut vals = HashMap::new();
-            for code in vcp::ALL {
-                // Picture mode is vendor-specific; only query it when the monitor advertises it.
-                if code == vcp::PICTURE_MODE && !caps.contains_key(&code) {
-                    continue;
-                }
-                if let Some((cur, max)) = m.get(code) {
-                    // Some monitors (e.g. Gigabyte gains) report a current value above their stated maximum.
-                    vals.insert(code, (cur, cur.max(max).min(10000)));
+            let mut quick = HashSet::new();
+            if first {
+                for (index, m, _) in &jobs {
+                    if let Some(v) = m.get(vcp::BRIGHTNESS) {
+                        quick.insert(*index);
+                        let _ = tx.try_send(quick_loaded(generation, *index, v, m.read_sdr()));
+                    }
                 }
             }
-            let sdr = m.read_sdr();
-            let tech = if first { m.technology() } else { None };
-            let _ = tx.try_send(Msg::Loaded { generation, index, first, caps, vals, sdr, tech });
+            for (index, m, known_caps) in jobs {
+                let caps = if first { m.load_caps().map } else { known_caps };
+                let sent = quick.contains(&index);
+                let mut vals = HashMap::new();
+                for code in vcp::ALL {
+                    // Not again: the user may have moved the slider since.
+                    if sent && code == vcp::BRIGHTNESS {
+                        continue;
+                    }
+                    // Picture mode is vendor-specific; only query it when the monitor advertises it.
+                    if code == vcp::PICTURE_MODE && !caps.contains_key(&code) {
+                        continue;
+                    }
+                    let tries = if caps.is_empty() || caps.contains_key(&code) { 3 } else { 1 };
+                    if let Some(v) = m.get_tries(code, tries) {
+                        vals.insert(code, shown(v));
+                    }
+                }
+                let sdr = m.read_sdr();
+                let tech = if first { m.technology() } else { None };
+                let stage = if sent { Stage::Rest } else { Stage::All };
+                let _ = tx.try_send(Msg::Loaded { generation, index, first, stage, caps, vals, sdr, tech });
+            }
+        });
+    }
+
+    /// Re-reads only the brightness and SDR level, or everything when the connected monitors changed.
+    fn reload_brightness(&self) {
+        let (tx, generation) = (self.tx.clone(), self.generation);
+        let known: Vec<(String, String)> = self.pages.iter().map(|p| (p.name.clone(), p.monitor.id().to_string())).collect();
+        thread::spawn(move || {
+            // Fresh handles: the ones the pages hold can be stale after sleep or a cable change.
+            let set = ddc::enumerate();
+            if !set.0.iter().map(|m| (m.name.as_str(), m.id())).eq(known.iter().map(|(n, i)| (n.as_str(), i.as_str()))) {
+                let _ = tx.try_send(Msg::Refresh);
+                return;
+            }
+            for (index, m) in set.0.iter().enumerate() {
+                if let Some(v) = m.get(vcp::BRIGHTNESS) {
+                    let _ = tx.try_send(quick_loaded(generation, index, v, m.read_sdr()));
+                }
+            }
         });
     }
 
@@ -332,6 +391,16 @@ impl Root {
     fn focus_for(&mut self, id: &str, cx: &mut Context<Self>) -> FocusHandle {
         self.focus.entry(id.to_string()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone()
     }
+}
+
+/// (current, max) as the sliders use it: some monitors (e.g. Gigabyte gains) report a current value above their maximum.
+fn shown((cur, max): (u32, u32)) -> (u32, u32) {
+    (cur, cur.max(max).min(10000))
+}
+
+fn quick_loaded(generation: u64, index: usize, brightness: (u32, u32), sdr: Option<i32>) -> Msg {
+    let vals = HashMap::from([(vcp::BRIGHTNESS, shown(brightness))]);
+    Msg::Loaded { generation, index, first: false, stage: Stage::Quick, caps: HashMap::new(), vals, sdr, tech: None }
 }
 
 // ---------------------------------------------------------------- rendering helpers
@@ -442,7 +511,7 @@ impl Root {
             Some(_) => "Other",
             None => "Not reported",
         };
-        let mut rows: Vec<(&str, String)> = vec![("Model", p.name.clone()), ("Panel", panel(p.tech).into())];
+        let mut rows: Vec<(&str, String)> = vec![("Model", p.name.clone()), ("Panel", if p.complete { panel(p.tech) } else { "Reading..." }.into())];
         match p.sdr {
             Some(s) => rows.push(("HDR", format!("On \u{2013} SDR level {s}% ({} nits)", 80 + 4 * s))),
             None => rows.push(("HDR", "Off / not available".into())),
@@ -895,7 +964,7 @@ impl Root {
             }));
         } else {
             let n = name.to_string();
-            actions = actions.child(self.chip(format!("sch-now-{name}"), "Apply now".into(), false, None, move |_, _| schedule::apply_now(&n, || winhook::send(Msg::Refresh))));
+            actions = actions.child(self.chip(format!("sch-now-{name}"), "Apply now".into(), false, None, move |_, _| schedule::apply_now(&n, || winhook::send(Msg::ReloadBrightness))));
         }
         rows.push(actions.into_any_element());
         rows
@@ -1176,14 +1245,16 @@ fn run_window() {
         {
             let tx = tx.clone();
             thread::spawn(move || {
-                let mut seen = ipc::stamp();
+                let mut seen = ipc::stamps();
                 loop {
                     thread::sleep(Duration::from_secs(2));
-                    let now = ipc::stamp();
-                    if now != seen {
-                        seen = now;
+                    let now = ipc::stamps();
+                    if now.1 != seen.1 {
                         let _ = tx.try_send(Msg::Refresh);
+                    } else if now.0 != seen.0 {
+                        let _ = tx.try_send(Msg::ReloadBrightness);
                     }
+                    seen = now;
                 }
             });
         }

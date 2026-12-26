@@ -122,7 +122,7 @@ fn create_tray() -> Option<TrayIcon> {
             show();
         } else if e.id == refresh_id {
             ddc::forget_caps();
-            ipc::notify();
+            ipc::notify_refresh();
         } else if e.id == quit_id {
             quit();
         }
