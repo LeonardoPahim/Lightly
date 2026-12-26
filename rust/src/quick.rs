@@ -1,4 +1,4 @@
-//! Quick brightness steps for every monitor at once, from the tray menu and the global hotkeys
+﻿//! Quick brightness steps for every monitor at once, from the tray menu and the global hotkeys
 //! (Ctrl+Alt+Up / Ctrl+Alt+Down). Works without the window being open.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,7 +7,6 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::ddc::{self, vcp};
-use crate::{Msg, tray};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -31,7 +30,7 @@ pub fn adjust(delta: i32) {
         }
         drop(set);
         BUSY.store(false, Ordering::Release);
-        tray::send(Msg::Refresh);
+        crate::ipc::notify();
     });
 }
 
@@ -56,3 +55,4 @@ pub fn register_hotkeys() -> Option<GlobalHotKeyManager> {
     }));
     Some(manager)
 }
+

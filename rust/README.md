@@ -11,8 +11,12 @@ This is the successor of the C# app in the parent folder (which stays until you 
 - **Schedule:** per-monitor steps by time of day (e.g. 08:00 60, 13:00 50, 18:00 45, 22:00 40). A step is applied when it
   becomes current, when edited, or with *Apply now*; manual changes stick until the next step.
   Stored in `%APPDATA%\Nitwise\schedule.txt` (`~/.config/Nitwise/schedule.txt` on Linux).
-- **Tray:** Close and Minimize destroy the window and leave the tray icon (about 1-4 MB working set on Windows).
-  Left-click the icon to reopen. `--hidden` starts in the tray; *Start with Windows* uses it.
+- **Tray:** Close and Minimize close the window and leave the tray icon. Left-click the icon to reopen.
+  `--hidden` starts in the tray only; *Start with Windows* uses it.
+- **Two processes:** `nitwise` is a small tray process (tray icon, hotkeys, schedule; no window toolkit, measured at
+  about 15 MB working set / 4 MB private on Windows). The window is a second process, `nitwise --window`, started on
+  click and gone when closed. The two talk through files in `%APPDATA%\Nitwise` (`schedule.txt`, `status.txt`,
+  `events.txt`, `caps.txt`).
 - **After sleep:** when the PC wakes, the current schedule step is applied again (monitors often wake with their own
   brightness). The Schedule card shows what was last applied, or that the monitor couldn't be reached and will be retried.
 - **Quick brightness:** `Ctrl+Alt+Up` / `Ctrl+Alt+Down` change every monitor by 5% (and the SDR level while HDR is on),

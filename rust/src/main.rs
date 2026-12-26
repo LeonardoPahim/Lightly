@@ -1,14 +1,16 @@
-﻿// Nitwise - small DDC/CI brightness and input control with a tray icon and a time-of-day schedule.
+// Nitwise - small DDC/CI brightness and input control with a tray icon and a time-of-day schedule.
 // The window is destroyed when it goes to the tray, so the process idles at a few MB.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod daemon;
+mod ipc;
 mod clock;
 mod ddc;
 mod quick;
 mod schedule;
 mod theme;
-mod tray;
+mod winhook;
 
 // Per-OS backends. `sys` talks DDC/CI to the monitor; `hdr` is Windows-only (SDR white level).
 #[cfg(windows)]
@@ -49,7 +51,7 @@ use std::time::Duration;
 use async_channel::Sender;
 use gpui::{
     AnyElement, App, AsyncApp, Bounds, Context, DispatchPhase, FocusHandle, FontWeight, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, QuitMode, Render, ScrollDelta, ScrollEvent, SharedString, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollDelta, ScrollEvent, SharedString, Window,
     WindowBounds, WindowHandle, WindowOptions, actions, canvas, div, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
@@ -62,8 +64,6 @@ actions!(nitwise, [Tab, TabPrev]);
 
 /// Everything that reaches the UI from other threads (tray, window hooks, DDC workers, scheduler).
 pub enum Msg {
-    /// Open the window (or bring it to the front) - tray click / menu.
-    Show,
     /// Minimize or Close was pressed: destroy the window, keep the tray icon.
     CloseWindow,
     Refresh,
@@ -199,7 +199,7 @@ impl Root {
                 self.theme = Theme::load(self.dark_hint);
                 self.reload_all(cx);
             }
-            Msg::Show | Msg::CloseWindow | Msg::Quit => {}
+            Msg::CloseWindow | Msg::Quit => {}
             Msg::Status(s) => {
                 self.status = s;
                 cx.notify();
@@ -890,7 +890,7 @@ impl Root {
             }));
         } else {
             let n = name.to_string();
-            actions = actions.child(self.chip(format!("sch-now-{name}"), "Apply now".into(), false, None, move |_, _| schedule::apply_now(&n)));
+            actions = actions.child(self.chip(format!("sch-now-{name}"), "Apply now".into(), false, None, move |_, _| schedule::apply_now(&n, || winhook::send(Msg::Refresh))));
         }
         rows.push(actions.into_any_element());
         rows
@@ -1149,46 +1149,52 @@ fn main() {
         dump();
         return;
     }
-    let start_hidden = args.iter().any(|a| a == "--hidden");
+    if args.iter().any(|a| a == "--window") {
+        run_window();
+    } else {
+        // The default process is the small tray process (tray icon, hotkeys, schedule); it opens the window
+        // process on demand. `--hidden` (autostart) starts it without opening the window.
+        daemon::run(!args.iter().any(|a| a == "--hidden"));
+    }
+}
 
-    application().with_quit_mode(QuitMode::Explicit).run(move |cx: &mut App| {
+/// The window process: runs only while the window is open and exits when it is closed.
+fn run_window() {
+    schedule::load();
+    application().run(move |cx: &mut App| {
         let (tx, rx) = async_channel::unbounded::<Msg>();
-        tray::init(tx.clone());
-        // The tray icon lives as long as the process.
-        std::mem::forget(tray::create());
-        // Ctrl+Alt+Up / Down change brightness on every monitor, even with the window closed.
-        std::mem::forget(quick::register_hotkeys());
-        // The scheduler runs for the whole process, window or not; it asks an open window to refresh after a change.
-        schedule::start(|| tray::send(Msg::Refresh));
+        winhook::init(tx.clone());
         cx.bind_keys([KeyBinding::new("tab", Tab, None), KeyBinding::new("shift-tab", TabPrev, None)]);
 
+        // The tray process changes brightness behind the window's back (schedule, hotkeys); it signals that
+        // through a file stamp, which is polled here every two seconds while the window exists.
+        {
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let mut seen = ipc::stamp();
+                loop {
+                    thread::sleep(Duration::from_secs(2));
+                    let now = ipc::stamp();
+                    if now != seen {
+                        seen = now;
+                        let _ = tx.try_send(Msg::Refresh);
+                    }
+                }
+            });
+        }
+
         cx.spawn(async move |cx| {
-            let mut window: Option<WindowHandle<Root>> = None;
-            if !start_hidden {
-                window = open_window(cx, &tx).await;
+            let window = open_window(cx, &tx).await;
+            if window.is_none() {
+                cx.update(|cx| cx.quit());
+                return;
             }
             while let Ok(msg) = rx.recv().await {
                 match msg {
-                    Msg::Quit => {
-                        tray::begin_quit();
+                    Msg::CloseWindow | Msg::Quit => {
+                        schedule::save_now();
                         cx.update(|cx| cx.quit());
                         break;
-                    }
-                    Msg::Show => {
-                        // A handle to a window that is gone fails to update: open a fresh one then.
-                        let alive = window.is_some_and(|w| cx.update(|cx| w.update(cx, |_, win, _| win.activate_window()).is_ok()));
-                        if !alive {
-                            window = open_window(cx, &tx).await;
-                        }
-                    }
-                    Msg::CloseWindow => {
-                        if let Some(w) = window.take() {
-                            // Destroys the window and with it the GPU resources and monitor handles.
-                            let _ = cx.update(|cx| w.update(cx, |_, win, _| win.remove_window()));
-                            // Let teardown finish, then give the freed pages back to the OS.
-                            cx.background_executor().timer(Duration::from_millis(800)).await;
-                            tray::trim_memory();
-                        }
                     }
                     other => {
                         if let Some(w) = window {
@@ -1202,7 +1208,6 @@ fn main() {
         cx.activate(true);
     });
 }
-
 async fn open_window(cx: &mut AsyncApp, tx: &Sender<Msg>) -> Option<WindowHandle<Root>> {
     let tx = tx.clone();
     let task = cx.update(|cx| {
@@ -1215,7 +1220,7 @@ async fn open_window(cx: &mut AsyncApp, tx: &Sender<Msg>) -> Option<WindowHandle
             },
             move |window, cx| {
                 let dark = matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
-                tray::attach_window(window, cx, &Theme::load(dark));
+                winhook::attach_window(window, cx, &Theme::load(dark));
                 cx.new(|cx| Root::new(tx, dark, cx))
             },
         )

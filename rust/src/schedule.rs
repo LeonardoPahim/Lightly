@@ -5,7 +5,7 @@
 //! A step is applied when it becomes current, when it is edited, or on "Apply now" - never continuously,
 //! so manual changes stick until the next step.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -39,13 +39,10 @@ impl Schedule {
 #[derive(Default)]
 struct State {
     schedules: BTreeMap<String, Schedule>,
-    force: BTreeSet<String>,
     rev: u64,
-    /// Last outcome per monitor, shown in the Schedule card ("Applied 60% at 13:00").
-    status: BTreeMap<String, String>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { schedules: BTreeMap::new(), force: BTreeSet::new(), rev: 0, status: BTreeMap::new() });
+static STATE: Mutex<State> = Mutex::new(State { schedules: BTreeMap::new(), rev: 0 });
 static WAKE: Condvar = Condvar::new();
 
 pub fn get(name: &str) -> Schedule {
@@ -72,13 +69,55 @@ pub fn edit(name: &str, f: impl FnOnce(&mut Schedule)) {
     });
 }
 
-/// What the scheduler last did for this monitor, if anything.
+/// What the scheduler last did for this monitor, if anything. Kept in a file because the scheduler
+/// (tray process) and the window are different processes.
 pub fn last_status(name: &str) -> Option<String> {
-    STATE.lock().unwrap().status.get(name).cloned()
+    let text = std::fs::read_to_string(config_dir().join("status.txt")).ok()?;
+    text.lines().filter_map(|l| l.split_once('\t')).find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
 }
 
-pub fn apply_now(name: &str) {
-    STATE.lock().unwrap().force.insert(name.to_string());
+fn set_status(name: &str, text: String) {
+    let file = config_dir().join("status.txt");
+    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut all: BTreeMap<String, String> = old.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    all.insert(name.to_string(), text);
+    let out: String = all.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
+    let _ = std::fs::create_dir_all(config_dir());
+    let _ = std::fs::write(file, out);
+}
+
+/// Applies the step that is current right now, on a worker thread; `done` runs afterwards.
+/// Used by the window's "Apply now" (the tray process does the timed applying).
+pub fn apply_now(name: &str, done: impl FnOnce() + Send + 'static) {
+    let name = name.to_string();
+    thread::spawn(move || {
+        let (day, now_secs) = crate::clock::local_now();
+        let pct = {
+            let s = STATE.lock().unwrap();
+            s.schedules.get(&name).filter(|x| !x.steps.is_empty()).map(|x| x.steps[current_slot(&x.steps, day, now_secs / 60).0].pct)
+        };
+        if let Some(pct) = pct {
+            let text = if apply(&name, pct) { format!("Applied {pct}% at {:02}:{:02}", now_secs / 3600, now_secs / 60 % 60) } else { "Couldn't reach the monitor".into() };
+            set_status(&name, text);
+        }
+        done();
+    });
+}
+
+/// Writes pending edits immediately (the window calls this before it exits).
+pub fn save_now() {
+    save();
+}
+
+/// Modification time of the schedule file; the tray process polls it while a window is open.
+pub fn file_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(path()).ok()?.modified().ok()
+}
+
+/// Re-reads the file (the window process saved an edit) and wakes the scheduler so it can act on it.
+pub fn reload() {
+    STATE.lock().unwrap().schedules.clear();
+    load();
     WAKE.notify_all();
 }
 
@@ -189,8 +228,7 @@ pub fn start(on_applied: impl Fn() + Send + 'static) {
             let mut wait = 300u32;
             let mut work: Vec<(String, u8, (i64, usize, u8))> = Vec::new();
             {
-                let mut s = STATE.lock().unwrap();
-                let force = std::mem::take(&mut s.force);
+                let s = STATE.lock().unwrap();
                 applied.retain(|k, _| s.schedules.get(k).is_some_and(|x| x.enabled && !x.steps.is_empty()));
                 for (name, sch) in &s.schedules {
                     if !sch.enabled || sch.steps.is_empty() {
@@ -199,7 +237,7 @@ pub fn start(on_applied: impl Fn() + Send + 'static) {
                     let (idx, slot_day) = current_slot(&sch.steps, day, now_min);
                     let pct = sch.steps[idx].pct;
                     let key = (slot_day, idx, pct);
-                    if force.contains(name) || applied.get(name) != Some(&key) {
+                    if applied.get(name) != Some(&key) {
                         work.push((name.clone(), pct, key));
                     }
                     wait = wait.min(secs_until_next(&sch.steps, now_secs));
@@ -210,11 +248,11 @@ pub fn start(on_applied: impl Fn() + Send + 'static) {
                 if apply(&name, pct) {
                     applied.insert(name.clone(), key);
                     failures.remove(&name);
-                    STATE.lock().unwrap().status.insert(name.clone(), format!("Applied {pct}% at {:02}:{:02}", now_secs / 3600, now_secs / 60 % 60));
+                    set_status(&name, format!("Applied {pct}% at {:02}:{:02}", now_secs / 3600, now_secs / 60 % 60));
                     any = true;
                 } else {
                     // Monitor not ready (asleep, unplugged, DDC busy): try again soon, then back off.
-                    STATE.lock().unwrap().status.insert(name.clone(), "Couldn't reach the monitor - will retry".into());
+                    set_status(&name, "Couldn't reach the monitor - will retry".into());
                     let n = failures.entry(name).or_default();
                     *n += 1;
                     wait = wait.min(if *n < 5 { 30 } else { 300 });
