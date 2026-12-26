@@ -106,6 +106,10 @@ pub fn apply_now(name: &str, done: impl FnOnce() + Send + 'static) {
 
 /// Writes pending edits immediately (the window calls this before it exits).
 pub fn save_now() {
+    // Nothing was edited in this process: don't overwrite the file (it may hold a newer or older schedule).
+    if STATE.lock().unwrap().rev == 0 {
+        return;
+    }
     save();
 }
 
@@ -140,7 +144,8 @@ fn path() -> std::path::PathBuf {
 pub fn load() {
     // Before the rename to Brightwise the folder was called Nitwise: read a schedule saved there until a new one exists.
     let old = config_dir().with_file_name("Nitwise").join("schedule.txt");
-    let Ok(text) = std::fs::read_to_string(path()).or_else(|_| std::fs::read_to_string(old)) else { return };
+    let nonempty = |t: &String| !t.trim().is_empty();
+    let Some(text) = std::fs::read_to_string(path()).ok().filter(nonempty).or_else(|| std::fs::read_to_string(old).ok().filter(nonempty)) else { return };
     let mut s = STATE.lock().unwrap();
     for line in text.lines() {
         let mut parts = line.split('\t');
