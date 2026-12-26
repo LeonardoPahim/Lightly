@@ -1072,6 +1072,7 @@ impl Render for Root {
             .cursor_pointer()
             .hover(move |s| s.bg(color(t.chip_hover)))
             .on_click(move |_, _, _| {
+                ddc::forget_caps();
                 let _ = refresh_tx.try_send(Msg::Refresh);
             })
             .child(self.icon(GLYPH_REFRESH, 13.0, t.text));
@@ -1223,3 +1224,5 @@ async fn open_window(cx: &mut AsyncApp, tx: &Sender<Msg>) -> Option<WindowHandle
     cx.update(|cx| cx.activate(true));
     Some(handle)
 }
+
+

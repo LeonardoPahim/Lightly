@@ -165,6 +165,7 @@ pub fn create() -> Option<TrayIcon> {
         } else if e.id == show_id {
             send(Msg::Show);
         } else if e.id == refresh_id {
+            crate::ddc::forget_caps();
             send(Msg::Refresh);
         } else if e.id == quit_id {
             send(Msg::Quit);

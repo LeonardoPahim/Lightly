@@ -134,6 +134,41 @@ struct Inner {
     on_failed: Mutex<Option<Arc<dyn Fn(u8) + Send + Sync>>>,
 }
 
+/// On-disk cache of capabilities strings: `caps.txt` next to the schedule, one `name<TAB>string` per line.
+mod caps_cache {
+    use std::collections::BTreeMap;
+
+    fn path() -> std::path::PathBuf {
+        crate::schedule::config_dir().join("caps.txt")
+    }
+
+    fn read() -> BTreeMap<String, String> {
+        let text = std::fs::read_to_string(path()).unwrap_or_default();
+        text.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    pub fn get(name: &str) -> Option<String> {
+        read().remove(name)
+    }
+
+    pub fn put(name: &str, text: &str) {
+        let mut all = read();
+        all.insert(name.to_string(), text.replace(['\t', '\r', '\n'], " "));
+        let out: String = all.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
+        let _ = std::fs::create_dir_all(crate::schedule::config_dir());
+        let _ = std::fs::write(path(), out);
+    }
+
+    pub fn clear() {
+        let _ = std::fs::remove_file(path());
+    }
+}
+
+/// Drops the cached capabilities so the next read asks the monitors again (Refresh button / tray item).
+pub fn forget_caps() {
+    caps_cache::clear();
+}
+
 pub struct Caps {
     /// code -> listed values, from the `vcp(...)` section of the capabilities string.
     pub map: HashMap<u8, Vec<u32>>,
@@ -216,10 +251,19 @@ impl Monitor {
         }
     }
 
+    /// The monitor's capabilities. The string never changes for a given monitor but takes seconds to read
+    /// over DDC/CI, so it is cached on disk by name; Refresh (`forget_caps`) drops the cache.
     pub fn load_caps(&self) -> Caps {
+        if let Some(text) = caps_cache::get(&self.name) {
+            return Caps { map: parse_vcp(&text) };
+        }
         let _g = DDC_LOCK.lock().unwrap();
         let text = self.handle().and_then(sys::capabilities).unwrap_or_default();
-        Caps { map: parse_vcp(&text) }
+        let map = parse_vcp(&text);
+        if !map.is_empty() {
+            caps_cache::put(&self.name, &text);
+        }
+        Caps { map }
     }
 
     /// Display technology (MCCS VCP 0xB6): 3 TFT, 4 LCD, 5 plasma, 6 OLED, ... None when the monitor does not answer.
