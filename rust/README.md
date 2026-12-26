@@ -3,7 +3,6 @@
 Microsoft Store name: **Lightly - Protect your OLED**
 
 Monitor brightness, input and color over DDC/CI, from the tray. Built with Rust and [GPUI](https://crates.io/crates/gpui).
-This is the successor of the C# app in the parent folder (which stays until you no longer need it).
 
 ## What it does
 
