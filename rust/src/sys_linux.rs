@@ -46,7 +46,7 @@ pub fn process_lock() -> ProcessLock {
     // Never in a shared directory like /tmp (another user could pre-create the file as a symlink).
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(crate::schedule::config_dir);
     let _ = std::fs::create_dir_all(&dir);
-    let file = OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lumo-ddc.lock")).ok();
+    let file = OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lightly-ddc.lock")).ok();
     if let Some(f) = &file {
         // LOCK_EX (blocking). SAFETY: flock on a descriptor we own; closing the file (drop) releases it.
         unsafe { flock(f.as_raw_fd(), 2) };

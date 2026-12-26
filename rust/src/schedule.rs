@@ -139,7 +139,7 @@ pub fn config_dir() -> std::path::PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
         // No usable location: point at a path that can't be created instead of writing into the current directory.
         .unwrap_or_else(|| std::path::PathBuf::from(if cfg!(windows) { "NUL" } else { "/dev/null" }));
-    base.join("Lumo")
+    base.join("Lightly")
 }
 
 fn path() -> std::path::PathBuf {
@@ -179,14 +179,12 @@ fn parse_schedules(text: &str) -> BTreeMap<String, Schedule> {
     out
 }
 
-/// The app was called Nitwise and then Brightwise before Lumo: a schedule saved in those folders is read until
-/// Lumo has a file of its own. An empty file of its own counts: it means every schedule was removed.
+/// The app was called Nitwise, Brightwise and Lumo before Lightly: a schedule saved in those folders is read until
+/// Lightly has a file of its own. The newest file that exists wins even when empty: that means every schedule was removed.
 fn load_text(dir: &std::path::Path) -> Option<String> {
     let own = dir.join("schedule.txt");
-    if own.exists() {
-        return read_small(&own);
-    }
-    ["Brightwise", "Nitwise"].iter().find_map(|old| read_small(&dir.with_file_name(old).join("schedule.txt")))
+    let old = ["Lumo", "Brightwise", "Nitwise"].iter().map(|name| dir.with_file_name(name).join("schedule.txt"));
+    std::iter::once(own).chain(old).find(|p| p.exists()).and_then(|p| read_small(&p))
 }
 
 pub fn load() {
@@ -398,15 +396,21 @@ mod hostile_file_tests {
     }
 
     #[test]
-    fn old_folders_are_read_only_until_lumo_has_its_own_file() {
-        let base = std::env::temp_dir().join(format!("lumo-legacy-test-{}", std::process::id()));
-        let dir = base.join("Lumo");
+    fn old_folders_are_read_only_until_lightly_has_its_own_file() {
+        let base = std::env::temp_dir().join(format!("lightly-legacy-test-{}", std::process::id()));
+        let dir = base.join("Lightly");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(base.join("Nitwise")).unwrap();
         assert_eq!(load_text(&dir), None);
         std::fs::write(base.join("Nitwise").join("schedule.txt"), "old\t1\t0800=60\n").unwrap();
         assert_eq!(load_text(&dir).as_deref(), Some("old\t1\t0800=60\n"));
-        // Every schedule was removed in Lumo: the old one must not come back.
+        // A newer old folder wins, also when its schedules were all removed.
+        std::fs::create_dir_all(base.join("Lumo")).unwrap();
+        std::fs::write(base.join("Lumo").join("schedule.txt"), "").unwrap();
+        assert_eq!(load_text(&dir), None);
+        std::fs::write(base.join("Lumo").join("schedule.txt"), "lumo\t1\t0800=70\n").unwrap();
+        assert_eq!(load_text(&dir).as_deref(), Some("lumo\t1\t0800=70\n"));
+        // Every schedule was removed in Lightly: the old one must not come back.
         std::fs::write(dir.join("schedule.txt"), "").unwrap();
         assert_eq!(load_text(&dir), None);
         std::fs::write(dir.join("schedule.txt"), "new\t1\t0900=50\n").unwrap();
@@ -416,7 +420,7 @@ mod hostile_file_tests {
 
     #[test]
     fn oversized_and_binary_files_are_refused() {
-        let dir = std::env::temp_dir().join(format!("lumo-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lightly-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let big = dir.join("big.txt");
         std::fs::write(&big, vec![b'a'; (MAX_FILE_BYTES + 1) as usize]).unwrap();

@@ -2956,7 +2956,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lumo"
+name = "lightly"
 version = "0.1.0"
 dependencies = [
  "async-channel",

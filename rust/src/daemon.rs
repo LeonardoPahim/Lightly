@@ -1,6 +1,6 @@
-//! The always-running part of Lumo: tray icon, global hotkeys and the schedule. It loads no window
+//! The always-running part of Lightly: tray icon, global hotkeys and the schedule. It loads no window
 //! toolkit and creates no GPU resources, so it stays small. The window is a separate process
-//! (`lumo --window`) that this one starts on demand and that exits when the window is closed.
+//! (`lightly --window`) that this one starts on demand and that exits when the window is closed.
 
 use std::process::{Child, Command};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -104,7 +104,7 @@ pub fn run(open_window: bool) {
 
 fn create_tray() -> Option<TrayIcon> {
     let menu = Menu::new();
-    let show_item = MenuItem::new("Show Lumo", true, None);
+    let show_item = MenuItem::new("Show Lightly", true, None);
     let refresh = MenuItem::new("Refresh monitors", true, None);
     let brighter = MenuItem::new("Brightness +5%  (Ctrl+Alt+Up)", true, None);
     let dimmer = MenuItem::new("Brightness -5%  (Ctrl+Alt+Down)", true, None);
@@ -138,14 +138,14 @@ fn create_tray() -> Option<TrayIcon> {
     TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("Lumo")
+        .with_tooltip("Lightly")
         .with_icon(load_icon()?)
         .build()
         .ok()
 }
 
 fn load_icon() -> Option<Icon> {
-    let dir = ico::IconDir::read(std::io::Cursor::new(include_bytes!("../assets/lumo.ico").as_slice())).ok()?;
+    let dir = ico::IconDir::read(std::io::Cursor::new(include_bytes!("../assets/lightly.ico").as_slice())).ok()?;
     // Prefer the 32px image (crisp at 100-150% scaling); otherwise the first one.
     let entry = dir.entries().iter().find(|e| e.width() == 32).or_else(|| dir.entries().first())?;
     let img = entry.decode().ok()?;
@@ -204,7 +204,7 @@ mod platform {
 
     /// False when another tray process already holds the mutex.
     pub fn become_only_instance() -> bool {
-        let name = wide("Local\\Lumo.TrayProcess");
+        let name = wide("Local\\Lightly.TrayProcess");
         // SAFETY: plain Win32 calls; the mutex handle is kept for the life of the process.
         unsafe {
             let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -214,7 +214,7 @@ mod platform {
 
     /// The auto-reset event a second launch signals; opened by whichever process gets there first. 0 on failure.
     fn show_event() -> isize {
-        let name = wide("Local\\Lumo.ShowWindow");
+        let name = wide("Local\\Lightly.ShowWindow");
         // SAFETY: valid NUL-terminated name.
         unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }
     }
@@ -246,9 +246,9 @@ mod platform {
     }
 
     /// Brings the window of process `pid` to the front. Matching the process as well as the title keeps other
-    /// windows called "Lumo" (an Explorer folder, for example) out of it.
+    /// windows called "Lightly" (an Explorer folder, for example) out of it.
     pub fn focus_window(pid: u32) {
-        let title = wide("Lumo");
+        let title = wide("Lightly");
         // SAFETY: valid wide string and out pointer.
         unsafe {
             let mut h = 0;
@@ -300,7 +300,7 @@ mod platform {
         // Never in a shared directory like /tmp (another user could pre-create the file as a symlink).
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(crate::schedule::config_dir);
         let _ = std::fs::create_dir_all(&dir);
-        let Ok(file) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lumo.lock")) else { return true };
+        let Ok(file) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("lightly.lock")) else { return true };
         // LOCK_EX | LOCK_NB
         // SAFETY: flock on a descriptor we own; the file is leaked so the lock lasts as long as the process.
         let got = unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0;

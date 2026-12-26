@@ -1,10 +1,10 @@
-name: Lumo
+name: Lightly
 
 on:
   push:
-    paths: ["rust/**", ".github/workflows/lumo.yml"]
+    paths: ["rust/**", ".github/workflows/lightly.yml"]
   pull_request:
-    paths: ["rust/**", ".github/workflows/lumo.yml"]
+    paths: ["rust/**", ".github/workflows/lightly.yml"]
 
 # The token only needs to read the repository.
 permissions:
@@ -27,8 +27,8 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: lumo-windows
-          path: rust/target/release/lumo.exe
+          name: lightly-windows
+          path: rust/target/release/lightly.exe
 
   linux:
     runs-on: ubuntu-latest
@@ -47,5 +47,5 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: lumo-linux
-          path: rust/target/release/lumo
+          name: lightly-linux
+          path: rust/target/release/lightly

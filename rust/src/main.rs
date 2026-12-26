@@ -1,4 +1,4 @@
-// Lumo - small DDC/CI brightness and input control with a tray icon and a time-of-day schedule.
+// Lightly - small DDC/CI brightness and input control with a tray icon and a time-of-day schedule.
 // The window is destroyed when it goes to the tray, so the process idles at a few MB.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -60,7 +60,7 @@ use ddc::{Monitor, MonitorSet, vcp};
 use schedule::Step;
 use theme::{Theme, mix};
 
-actions!(lumo, [Tab, TabPrev]);
+actions!(lightly, [Tab, TabPrev]);
 
 /// Everything that reaches the UI from other threads (tray, window hooks, DDC workers, scheduler).
 pub enum Msg {
@@ -1291,7 +1291,7 @@ async fn open_window(cx: &mut AsyncApp, tx: &Sender<Msg>) -> Option<WindowHandle
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions { title: Some("Lumo".into()), ..Default::default() }),
+                titlebar: Some(gpui::TitlebarOptions { title: Some("Lightly".into()), ..Default::default() }),
                 ..Default::default()
             },
             move |window, cx| {
