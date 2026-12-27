@@ -2957,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "lightly"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-channel",
  "global-hotkey",

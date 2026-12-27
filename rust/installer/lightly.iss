@@ -4,7 +4,7 @@
 
 [Setup]
 AppName=Lightly
-AppVersion=0.2.0
+AppVersion=0.2.1
 AppPublisher=Lightly
 DefaultDirName={autopf}\Lightly
 DefaultGroupName=Lightly
