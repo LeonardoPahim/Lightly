@@ -47,6 +47,8 @@ mod hdr {
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -74,6 +76,8 @@ pub enum Msg {
     ReloadPage(usize),
     /// Something else changed the brightness (schedule, hotkeys): re-read just that.
     ReloadBrightness,
+    /// The monitor ignored a brightness change while HDR is on; it still reports `value`.
+    BrightnessLocked { generation: u64, index: usize, value: u32 },
     Loaded { generation: u64, index: usize, first: bool, stage: Stage, caps: HashMap<u8, Vec<u32>>, vals: HashMap<u8, (u32, u32)>, sdr: Option<i32>, tech: Option<u32> },
 }
 
@@ -101,6 +105,10 @@ struct Page {
     /// code -> (current, effective max)
     vals: HashMap<u8, (u32, u32)>,
     sdr: Option<i32>,
+    /// Brightness as the monitor last reported it (`vals` follows the slider).
+    reported: Option<u32>,
+    /// The monitor ignores brightness changes in HDR; matters only while `sdr` is known (HDR is on).
+    hdr_lock: bool,
     /// MCCS display technology (VCP B6): 6 = OLED.
     tech: Option<u32>,
     /// False until everything was read once (brightness is shown before that).
@@ -129,6 +137,8 @@ struct Root {
     theme: Theme,
     generation: u64,
     auto_retried: bool,
+    /// Counts brightness changes, so only the last one of a drag is checked.
+    brightness_edits: Arc<AtomicU64>,
     /// Id of the slider being dragged.
     drag: Option<String>,
     focus: HashMap<String, FocusHandle>,
@@ -199,6 +209,7 @@ impl Root {
             dark_hint,
             generation: 0,
             auto_retried: false,
+            brightness_edits: Arc::default(),
             drag: None,
             focus: HashMap::new(),
             autostart: autostart::is_enabled(),
@@ -222,6 +233,20 @@ impl Root {
             }
             Msg::ReloadPage(i) => self.load_pages(vec![i], false),
             Msg::ReloadBrightness => self.reload_brightness(),
+            Msg::BrightnessLocked { generation, index, value } => {
+                if generation != self.generation {
+                    return;
+                }
+                let Some(p) = self.pages.get_mut(index) else { return };
+                p.hdr_lock = true;
+                if let Some(v) = p.vals.get_mut(&vcp::BRIGHTNESS) {
+                    v.0 = value;
+                }
+                if self.drag.as_deref() == Some(format!("v{}", vcp::BRIGHTNESS).as_str()) {
+                    self.drag = None;
+                }
+                cx.notify();
+            }
             Msg::Loaded { generation, index, first, stage, caps, vals, sdr, tech } => {
                 if generation != self.generation || index >= self.pages.len() {
                     return;
@@ -251,6 +276,9 @@ impl Root {
                 if stage == Stage::All && vals.is_empty() && sdr.is_none() {
                     p.state = PageState::NoResponse;
                 } else {
+                    if let Some(v) = vals.get(&vcp::BRIGHTNESS) {
+                        p.reported = Some(v.0);
+                    }
                     // Keep the value being dragged; everything else follows the monitor.
                     for (code, v) in vals {
                         if dragging.as_deref() != Some(format!("v{code}").as_str()) {
@@ -291,6 +319,8 @@ impl Root {
                 caps: HashMap::new(),
                 vals: HashMap::new(),
                 sdr: None,
+                reported: None,
+                hdr_lock: m.hdr_locks_brightness(),
                 tech: None,
                 complete: false,
             });
@@ -387,6 +417,20 @@ impl Root {
             v.0 = value;
         }
         p.monitor.enqueue(code, value);
+        if code == vcp::BRIGHTNESS && p.sdr.is_some() {
+            if let Some(before) = p.reported {
+                let (m, tx, generation, index) = (p.monitor.clone(), self.tx.clone(), self.generation, self.selected);
+                let edits = self.brightness_edits.clone();
+                let mine = edits.fetch_add(1, Ordering::AcqRel) + 1;
+                thread::spawn(move || {
+                    // Wait for the slider to rest, then see whether the monitor followed.
+                    thread::sleep(Duration::from_millis(500));
+                    if edits.load(Ordering::Acquire) == mine && m.detect_hdr_lock(before, value) && edits.load(Ordering::Acquire) == mine {
+                        let _ = tx.try_send(Msg::BrightnessLocked { generation, index, value: before });
+                    }
+                });
+            }
+        }
         cx.notify();
     }
 
@@ -526,7 +570,8 @@ impl Root {
             rows.push(("Color preset", s));
         }
         if let Some(&(c, m)) = p.vals.get(&vcp::BRIGHTNESS) {
-            rows.push(("Brightness", format!("{c} / {m}")));
+            let lock = if p.hdr_lock && p.sdr.is_some() { " (locked in HDR)" } else { "" };
+            rows.push(("Brightness", format!("{c} / {m}{lock}")));
         }
         if let Some(&(c, m)) = p.vals.get(&vcp::CONTRAST) {
             rows.push(("Contrast", format!("{c} / {m}")));
@@ -727,6 +772,36 @@ impl Root {
         row.into_any_element()
     }
 
+    /// A slider that can't be used: same layout as `slider_row`, faded, without a thumb or any input handling.
+    fn locked_slider(&self, label: String, value: u32, max: u32) -> AnyElement {
+        let t = self.theme;
+        let frac = (value as f32 / max.max(1) as f32).clamp(0.0, 1.0);
+        div()
+            .flex()
+            .items_center()
+            .h(px(30.0))
+            .opacity(0.5)
+            .child(div().w(px(78.0)).flex_none().child(self.text_label(label)))
+            .child(
+                div().flex_1().mx(px(9.0)).h(px(5.0)).rounded_full().bg(color(t.track)).child(div().w(relative(frac)).h_full().rounded_full().bg(color(t.sub_text))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(38.0))
+                    .h(px(22.0))
+                    .ml(px(10.0))
+                    .rounded_full()
+                    .bg(color(t.track))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(value.to_string()),
+            )
+            .into_any_element()
+    }
+
     fn vcp_slider(&mut self, window: &Window, cx: &mut Context<Self>, code: u8, fill: u32, value: u32, max: u32) -> AnyElement {
         let label = self.text_label(vcp::label(code));
         let on_change: OnChange = Rc::new(move |r, v, cx| r.set_value(code, v, cx));
@@ -852,7 +927,7 @@ impl Root {
     }
 
     /// The time-of-day brightness schedule of one monitor.
-    fn schedule_rows(&mut self, window: &Window, cx: &mut Context<Self>, name: &str, hdr_on: bool) -> Vec<AnyElement> {
+    fn schedule_rows(&mut self, window: &Window, cx: &mut Context<Self>, name: &str, hdr_on: bool, locked: bool) -> Vec<AnyElement> {
         let t = self.theme;
         let entity = cx.entity();
         let sch = schedule::get(name);
@@ -877,7 +952,9 @@ impl Root {
         if let Some(s) = schedule::last_status(name) {
             rows.push(self.message(s));
         }
-        rows.push(self.message(if hdr_on {
+        rows.push(self.message(if locked {
+            "Each step sets the SDR level, because this monitor locks its brightness while HDR is on. The latest step before now stays in force until the next one."
+        } else if hdr_on {
             "Each step sets Brightness and, because HDR is on, the SDR level too. The latest step before now stays in force until the next one."
         } else {
             "Each step sets Brightness. The latest step before now stays in force until the next one."
@@ -1014,6 +1091,7 @@ impl Root {
             PageState::Ready => {}
         }
 
+        let locked = sdr.is_some() && self.pages[self.selected].hdr_lock;
         let mut display: Vec<AnyElement> = Vec::new();
         let _ = oled;
         if let Some(s) = sdr {
@@ -1021,6 +1099,11 @@ impl Root {
         }
         for code in [vcp::BRIGHTNESS, vcp::CONTRAST] {
             if let Some(&(cur, max)) = vals.get(&code) {
+                if locked && code == vcp::BRIGHTNESS {
+                    display.push(self.locked_slider(vcp::label(code), cur, max));
+                    display.push(self.message("This monitor locks its brightness while HDR is on. Use SDR level instead.".into()));
+                    continue;
+                }
                 display.push(self.vcp_slider(window, cx, code, t.accent, cur, max));
             }
         }
@@ -1076,7 +1159,7 @@ impl Root {
         if vals.contains_key(&vcp::BRIGHTNESS) || sdr.is_some() {
             let sch = schedule::get(&name);
             let summary = Some(if sch.enabled && !sch.steps.is_empty() { format!("On \u{2013} {} steps", sch.steps.len()) } else { "Off".into() });
-            let rows = self.open.contains("schedule").then(|| self.schedule_rows(window, cx, &name, sdr.is_some()));
+            let rows = self.open.contains("schedule").then(|| self.schedule_rows(window, cx, &name, sdr.is_some(), locked));
             cards.push(self.dropdown("schedule", "Schedule", GLYPH_CLOCK, summary, rows, cx));
         }
         cards.push(self.app_card(cx));

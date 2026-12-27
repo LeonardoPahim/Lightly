@@ -162,12 +162,14 @@ struct Inner {
 }
 
 /// On-disk cache of what never changes for a monitor: the capabilities string (`caps.txt`) and the display
-/// technology (`tech.txt`), next to the schedule, one `name<TAB>value` per line.
+/// technology (`tech.txt`), next to the schedule, one `name<TAB>value` per line. `hdrlock.txt` lists the monitors
+/// that were seen ignoring brightness changes while HDR is on.
 mod cache {
     use std::collections::BTreeMap;
 
     pub const CAPS: &str = "caps.txt";
     pub const TECH: &str = "tech.txt";
+    pub const HDR_LOCK: &str = "hdrlock.txt";
 
     fn path(file: &str) -> std::path::PathBuf {
         crate::schedule::config_dir().join(file)
@@ -193,10 +195,11 @@ mod cache {
     pub fn clear() {
         let _ = std::fs::remove_file(path(CAPS));
         let _ = std::fs::remove_file(path(TECH));
+        let _ = std::fs::remove_file(path(HDR_LOCK));
     }
 }
 
-/// Drops the cached capabilities and technology so the next read asks the monitors again (Refresh button / tray item).
+/// Drops the cached capabilities, technology and HDR lock so the next read asks the monitors again (Refresh button / tray item).
 pub fn forget_caps() {
     cache::clear();
 }
@@ -315,6 +318,30 @@ impl Monitor {
         Some(t)
     }
 
+    /// True when this monitor was seen ignoring brightness changes in HDR. Only meaningful while HDR is on.
+    pub fn hdr_locks_brightness(&self) -> bool {
+        cache::get(cache::HDR_LOCK, &self.name).is_some()
+    }
+
+    /// Checks whether a brightness change made in HDR was ignored: the monitor accepts the command without an error
+    /// but keeps reporting `before`. Blocks for about a second; remembers a lock it finds.
+    pub fn detect_hdr_lock(&self, before: u32, wanted: u32) -> bool {
+        for _ in 0..2 {
+            // Read twice, apart, so a monitor that is only slow to report the new value isn't called locked.
+            thread::sleep(Duration::from_millis(500));
+            if !self.get(vcp::BRIGHTNESS).is_some_and(|(now, _)| change_ignored(before, wanted, now)) {
+                return false;
+            }
+        }
+        // HDR may have been switched off meanwhile; the lock is only about HDR.
+        if self.read_sdr().is_none() {
+            return false;
+        }
+        let _g = ddc_lock();
+        cache::put(cache::HDR_LOCK, &self.name, "1");
+        true
+    }
+
     /// SDR content brightness (0-100) while HDR is on, or None when this display isn't in HDR.
     pub fn read_sdr(&self) -> Option<i32> {
         let t = crate::hdr::find(&self.inner.id)?;
@@ -331,6 +358,10 @@ impl Monitor {
             sys::release(h);
         }
     }
+}
+
+fn change_ignored(before: u32, wanted: u32, now: u32) -> bool {
+    wanted != before && now == before
 }
 
 /// Owns the handles of one enumeration; releases them on drop.
@@ -480,6 +511,14 @@ mod tests {
         let m = parse_vcp("vcp(021012 14(0508))");
         assert!(m.contains_key(&0x02) && m.contains_key(&0x10) && m.contains_key(&0x12));
         assert_eq!(m[&0x14], vec![5, 8]);
+    }
+
+    #[test]
+    fn only_an_unchanged_reading_counts_as_ignored() {
+        assert!(change_ignored(75, 30, 75));
+        assert!(!change_ignored(75, 30, 30));
+        assert!(!change_ignored(75, 30, 40)); // rounded or still moving
+        assert!(!change_ignored(75, 75, 75)); // nothing was asked for
     }
 
     #[test]

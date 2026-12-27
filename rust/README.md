@@ -8,6 +8,8 @@ Monitor brightness, input and color over DDC/CI, from the tray. Built with Rust 
 
 - Brightness, contrast, input source, color preset, picture mode and RGB gains, per monitor.
 - **HDR (Windows):** when HDR is on, a separate *SDR level* slider controls Windows' SDR content brightness.
+  Many monitors ignore brightness commands in HDR: when Lightly sees that happen, it grays out *Brightness* and remembers it
+  for that monitor (`hdrlock.txt`). *Refresh* forgets it and lets you try again.
 - **OLED detection:** reads the monitor's display technology (MCCS VCP `0xB6`) and tags OLED panels.
 - **Schedule:** per-monitor steps by time of day (e.g. 08:00 60, 13:00 50, 18:00 45, 22:00 40). A step is applied when it
   becomes current, when edited, or with *Apply now*; manual changes stick until the next step.
