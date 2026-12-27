@@ -18,6 +18,12 @@ mod winhook;
 #[cfg(windows)]
 mod hdr;
 #[cfg(windows)]
+mod hdr_level;
+#[cfg(windows)]
+mod icc;
+#[cfg(windows)]
+mod store;
+#[cfg(windows)]
 mod sys_win;
 #[cfg(windows)]
 use sys_win as sys;
@@ -43,6 +49,20 @@ mod hdr {
     pub fn set_percent(_: &Target, _: i32) -> bool {
         false
     }
+}
+
+#[cfg(not(windows))]
+mod hdr_level {
+    //! Uses Windows color profiles; nothing to offer elsewhere.
+    pub const MIN: i32 = 10;
+    pub fn read(_: &str, _: &str) -> Option<i32> {
+        None
+    }
+    pub fn set(_: &str, _: &str, _: i32) -> bool {
+        false
+    }
+    pub fn resume() {}
+    pub fn suspend() {}
 }
 
 use std::collections::{HashMap, HashSet};
@@ -105,6 +125,8 @@ struct Page {
     /// code -> (current, effective max)
     vals: HashMap<u8, (u32, u32)>,
     sdr: Option<i32>,
+    /// Dimming of the whole HDR picture; None when HDR is off or there is no HDR profile to work from.
+    hdr_level: Option<i32>,
     /// Brightness as the monitor last reported it (`vals` follows the slider).
     reported: Option<u32>,
     /// The monitor ignores brightness changes in HDR; matters only while `sdr` is known (HDR is on).
@@ -273,6 +295,9 @@ impl Root {
                 if stage != Stage::Rest && dragging.as_deref() != Some(format!("v{}", vcp::SDR_WHITE).as_str()) {
                     p.sdr = sdr;
                 }
+                if dragging.as_deref() != Some(format!("v{}", vcp::HDR_LEVEL).as_str()) {
+                    p.hdr_level = p.sdr.and_then(|_| hdr_level::read(p.monitor.id(), &p.name));
+                }
                 if stage == Stage::All && vals.is_empty() && sdr.is_none() {
                     p.state = PageState::NoResponse;
                 } else {
@@ -319,6 +344,7 @@ impl Root {
                 caps: HashMap::new(),
                 vals: HashMap::new(),
                 sdr: None,
+                hdr_level: None,
                 reported: None,
                 hdr_lock: m.hdr_locks_brightness(),
                 tech: None,
@@ -409,6 +435,12 @@ impl Root {
                 return;
             }
             p.sdr = Some(value as i32);
+        } else if code == vcp::HDR_LEVEL {
+            let value = (value as i32).max(hdr_level::MIN);
+            if p.hdr_level == Some(value) {
+                return;
+            }
+            p.hdr_level = Some(value);
         } else {
             let Some(v) = p.vals.get_mut(&code) else { return };
             if v.0 == value {
@@ -1058,7 +1090,7 @@ impl Root {
                 if autostart::set_enabled(want) {
                     r.autostart = want;
                 } else {
-                    r.status = "Couldn't change the startup setting.".into();
+                    r.status = autostart::failure_hint().into();
                 }
                 cx.notify();
             });
@@ -1091,8 +1123,11 @@ impl Root {
             PageState::Ready => {}
         }
 
-        let locked = sdr.is_some() && self.pages[self.selected].hdr_lock;
+        let (level, locked) = (self.pages[self.selected].hdr_level, sdr.is_some() && self.pages[self.selected].hdr_lock);
         let mut display: Vec<AnyElement> = Vec::new();
+        if let Some(l) = level {
+            display.push(self.vcp_slider(window, cx, vcp::HDR_LEVEL, t.accent, l as u32, 100));
+        }
         let _ = oled;
         if let Some(s) = sdr {
             display.push(self.vcp_slider(window, cx, vcp::SDR_WHITE, t.accent, s as u32, 100));
@@ -1101,7 +1136,12 @@ impl Root {
             if let Some(&(cur, max)) = vals.get(&code) {
                 if locked && code == vcp::BRIGHTNESS {
                     display.push(self.locked_slider(vcp::label(code), cur, max));
-                    display.push(self.message("This monitor locks its brightness while HDR is on. Use SDR level instead.".into()));
+                    display.push(self.message(if level.is_some() {
+                        "This monitor locks its brightness while HDR is on. HDR level dims everything, SDR level only the desktop and normal apps."
+                    } else {
+                        "This monitor locks its brightness while HDR is on. Use SDR level instead."
+                    }
+                    .into()));
                     continue;
                 }
                 display.push(self.vcp_slider(window, cx, code, t.accent, cur, max));
@@ -1289,7 +1329,7 @@ fn dump() {
         c.sort();
         println!("  caps: {}", if c.is_empty() { "(none)".into() } else { c.iter().map(|k| format!("{k:02X}")).collect::<Vec<_>>().join(" ") });
         match m.read_sdr() {
-            Some(s) => println!("  HDR: on, SDR level {s}"),
+            Some(s) => println!("  HDR: on, SDR level {s}, HDR level {:?}", hdr_level::read(m.id(), &m.name)),
             None => println!("  HDR: off / not available"),
         }
         println!("  technology (VCP B6): {:?}", m.technology());
@@ -1308,12 +1348,21 @@ fn main() {
         dump();
         return;
     }
+    if args.get(1).map(String::as_str) == Some("--restore-hdr") {
+        // For the uninstaller: the user's own HDR profiles again.
+        hdr_level::suspend();
+        return;
+    }
     if args.iter().any(|a| a == "--window") {
         run_window();
     } else {
         // The default process is the small tray process (tray icon, hotkeys, schedule); it opens the window
         // process on demand. `--hidden` (autostart) starts it without opening the window.
-        daemon::run(!args.iter().any(|a| a == "--hidden"));
+        #[cfg(windows)]
+        let at_sign_in = store::started_at_sign_in();
+        #[cfg(not(windows))]
+        let at_sign_in = false;
+        daemon::run(!at_sign_in && !args.iter().any(|a| a == "--hidden"));
     }
 }
 

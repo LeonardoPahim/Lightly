@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::sys;
 
-/// VCP feature codes the app handles. `SDR_WHITE` is a pseudo code (not a real VCP feature).
+/// VCP feature codes the app handles. `SDR_WHITE` and `HDR_LEVEL` are pseudo codes (not real VCP features).
 pub mod vcp {
     pub const BRIGHTNESS: u8 = 0x10;
     pub const CONTRAST: u8 = 0x12;
@@ -24,6 +24,7 @@ pub mod vcp {
     pub const TECHNOLOGY: u8 = 0xB6;
     pub const PICTURE_MODE: u8 = 0xDC;
     pub const SDR_WHITE: u8 = 0xFF;
+    pub const HDR_LEVEL: u8 = 0xFE;
 
     pub const ALL: [u8; 8] = [BRIGHTNESS, CONTRAST, INPUT, COLOR_PRESET, RED, GREEN, BLUE, PICTURE_MODE];
 
@@ -38,6 +39,7 @@ pub mod vcp {
             INPUT => "Input source".into(),
             PICTURE_MODE => "Picture mode".into(),
             SDR_WHITE => "SDR level".into(),
+            HDR_LEVEL => "HDR level".into(),
             c => format!("0x{c:02X}"),
         }
     }
@@ -164,7 +166,7 @@ struct Inner {
 /// On-disk cache of what never changes for a monitor: the capabilities string (`caps.txt`) and the display
 /// technology (`tech.txt`), next to the schedule, one `name<TAB>value` per line. `hdrlock.txt` lists the monitors
 /// that were seen ignoring brightness changes while HDR is on.
-mod cache {
+pub mod cache {
     use std::collections::BTreeMap;
 
     pub const CAPS: &str = "caps.txt";
@@ -247,6 +249,9 @@ impl Monitor {
         if code == vcp::SDR_WHITE {
             // Goes through the OS, not DDC: no lock and no retries needed.
             return crate::hdr::find(&self.inner.id).is_some_and(|t| crate::hdr::set_percent(&t, value as i32));
+        }
+        if code == vcp::HDR_LEVEL {
+            return crate::hdr_level::set(&self.inner.id, &self.name, value as i32);
         }
         let _g = ddc_lock_for_write();
         for _ in 0..3 {

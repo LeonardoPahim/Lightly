@@ -2,3 +2,4 @@
 *.pdb
 rust/target/
 rust/installer/Output/
+rust/store/Output/

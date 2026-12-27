@@ -4,7 +4,7 @@
 
 [Setup]
 AppName=Lightly
-AppVersion=0.3.0
+AppVersion=0.4.0
 AppPublisher=Lightly
 DefaultDirName={autopf}\Lightly
 DefaultGroupName=Lightly
@@ -33,6 +33,8 @@ Filename: "{app}\lightly.exe"; Description: "Start Lightly"; Flags: nowait posti
 
 [UninstallRun]
 Filename: "taskkill"; Parameters: "/f /im lightly.exe"; Flags: runhidden; RunOnceId: "KillLightly"
+; Put the user's own HDR color profile back if Lightly was dimming HDR.
+Filename: "{app}\lightly.exe"; Parameters: "--restore-hdr"; Flags: runhidden; RunOnceId: "RestoreHdr"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\Lightly"

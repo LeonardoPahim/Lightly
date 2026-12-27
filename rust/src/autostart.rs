@@ -1,5 +1,6 @@
 //! "Start with Windows / at login": launches the app into the tray (`--hidden`).
-//! Windows: a value under HKCU\...\Run, pointing at a permanent copy of the app (see install.rs). Linux: an XDG autostart entry in ~/.config/autostart.
+//! Windows: a value under HKCU\...\Run, pointing at a permanent copy of the app (see install.rs), or the package's startup task in the
+//! Microsoft Store version (see store.rs). Linux: an XDG autostart entry in ~/.config/autostart.
 
 #[cfg(windows)]
 mod imp {
@@ -25,7 +26,19 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// Shown when set_enabled fails.
+    pub fn failure_hint() -> &'static str {
+        if crate::store::is_packaged() {
+            "Windows didn't allow this. Change it in Settings > Apps > Startup."
+        } else {
+            "Couldn't change the startup setting."
+        }
+    }
+
     pub fn is_enabled() -> bool {
+        if crate::store::is_packaged() {
+            return crate::store::autostart_enabled();
+        }
         let (p, n) = (wide(RUN), wide(VALUE));
         let mut len = 0u32;
         // SAFETY: size query only (null data pointer).
@@ -33,6 +46,9 @@ mod imp {
     }
 
     pub fn set_enabled(on: bool) -> bool {
+        if crate::store::is_packaged() {
+            return crate::store::set_autostart(on);
+        }
         let (p, n) = (wide(RUN), wide(VALUE));
         let mut key = 0isize;
         // SAFETY: plain registry calls with valid, NUL-terminated wide strings.
@@ -69,6 +85,10 @@ mod imp {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_default();
         base.join("autostart").join("lightly.desktop")
+    }
+
+    pub fn failure_hint() -> &'static str {
+        "Couldn't change the startup setting."
     }
 
     pub fn is_enabled() -> bool {
@@ -108,4 +128,4 @@ mod imp {
     }
 }
 
-pub use imp::{is_enabled, set_enabled};
+pub use imp::{failure_hint, is_enabled, set_enabled};

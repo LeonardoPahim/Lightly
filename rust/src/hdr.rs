@@ -23,6 +23,14 @@ pub struct Target {
     id: u32,
 }
 
+/// An adapter LUID as the color-profile functions take it (by value); goes with a source id.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Source {
+    low: u32,
+    high: i32,
+}
+
 /// A packet starts with a header: type, size, adapter LUID (low, high), id. Zeroed beyond that.
 fn packet(kind: u32, size: usize, low: u32, high: i32, id: u32) -> Vec<u8> {
     let mut p = vec![0u8; size];
@@ -40,6 +48,15 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 
 /// Finds the active display-config path whose GDI name (e.g. \\.\DISPLAY1) matches.
 pub fn find(gdi_device: &str) -> Option<Target> {
+    find_path(gdi_device).map(|(_, t)| t)
+}
+
+/// The source side (adapter + source id) of the same path, which is what color profiles are attached to.
+pub fn find_source(gdi_device: &str) -> Option<(Source, u32)> {
+    find_path(gdi_device).map(|(s, _)| s)
+}
+
+fn find_path(gdi_device: &str) -> Option<((Source, u32), Target)> {
     if gdi_device.is_empty() {
         return None;
     }
@@ -68,7 +85,8 @@ pub fn find(gdi_device: &str) -> Option<Target> {
             }
             let name: Vec<u16> = p[20..84].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
             if String::from_utf16_lossy(&name).eq_ignore_ascii_case(gdi_device) {
-                return Some(Target { low: u32_at(&paths, o + 20), high: u32_at(&paths, o + 24) as i32, id: u32_at(&paths, o + 28) });
+                let source = (Source { low: u32_at(&paths, o), high: u32_at(&paths, o + 4) as i32 }, u32_at(&paths, o + 8));
+                return Some((source, Target { low: u32_at(&paths, o + 20), high: u32_at(&paths, o + 24) as i32, id: u32_at(&paths, o + 28) }));
             }
         }
         return None;

@@ -47,6 +47,7 @@ fn show() {
 fn quit() {
     if let Some(mut c) = CHILD.lock().unwrap().take() {
         let _ = c.kill();
+        let _ = c.wait();
     }
     platform::quit_loop();
 }
@@ -89,6 +90,7 @@ pub fn run(open_window: bool) {
     }
     platform::on_show_request(show);
     schedule::start(ipc::notify);
+    crate::hdr_level::resume();
     let _tray = create_tray();
     // Ctrl+Alt+Up / Down change brightness on every monitor, window or not.
     let _hotkeys = quick::register_hotkeys();
@@ -99,7 +101,9 @@ pub fn run(open_window: bool) {
     platform::message_loop();
     if let Some(mut c) = CHILD.lock().unwrap().take() {
         let _ = c.kill();
+        let _ = c.wait();
     }
+    crate::hdr_level::suspend();
 }
 
 fn create_tray() -> Option<TrayIcon> {

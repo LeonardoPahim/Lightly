@@ -1,3 +1,4 @@
+# crt-static: the C runtime is built in, so the exe runs on a PC without the Visual C++ redistributable.
 # Control Flow Guard: indirect calls may only target valid function entry points (an exploit mitigation).
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "control-flow-guard"]
+rustflags = ["-C", "control-flow-guard", "-C", "target-feature=+crt-static"]

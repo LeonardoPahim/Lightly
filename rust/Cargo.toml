@@ -1,6 +1,6 @@
 [package]
 name = "lightly"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
@@ -14,6 +14,7 @@ raw-window-handle = "0.6"
 # Windows: the native notification area. Elsewhere: StatusNotifierItem over D-Bus (no GTK needed).
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.28.0"
+windows = { version = "0.62", features = ["ApplicationModel", "ApplicationModel_Activation", "Foundation"] }
 
 [target.'cfg(not(windows))'.dependencies]
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }

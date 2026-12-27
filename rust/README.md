@@ -10,6 +10,10 @@ Monitor brightness, input and color over DDC/CI, from the tray. Built with Rust 
 - **HDR (Windows):** when HDR is on, a separate *SDR level* slider controls Windows' SDR content brightness.
   Many monitors ignore brightness commands in HDR: when Lightly sees that happen, it grays out *Brightness* and remembers it
   for that monitor (`hdrlock.txt`). *Refresh* forgets it and lets you try again.
+- **HDR level (Windows, not in the Microsoft Store version):** dims everything on the monitor in HDR, games and videos included, down to 10%. It switches to a
+  dimmed copy of your own HDR color profile, so it needs one (the *Windows HDR Calibration* app makes it). Your profile is
+  never changed; it is active again at 100% and after *Quit*. If Lightly was removed without *Quit*, choose your profile in
+  Windows' color profile settings, or run `lightly --restore-hdr` first.
 - **OLED detection:** reads the monitor's display technology (MCCS VCP `0xB6`) and tags OLED panels.
 - **Schedule:** per-monitor steps by time of day (e.g. 08:00 60, 13:00 50, 18:00 45, 22:00 40). A step is applied when it
   becomes current, when edited, or with *Apply now*; manual changes stick until the next step.
@@ -44,6 +48,16 @@ lightly --dump                 # print what each monitor reports (no window)
 ```
 
 Windows needs the MSVC build tools (and the Windows SDK's `rc.exe` to embed the icon).
+
+### Microsoft Store package
+
+`store\build.ps1` builds `store\Output\Lightly.msix`. Put the values from Partner Center > *Product identity* in
+`store\identity.json` first. It is the same exe, which behaves differently inside the package (`src/store.rs`):
+
+- *Start with Windows* uses the package's startup task (also listed in Settings > Apps > Startup) and makes no copy.
+- *HDR level* is not offered: a package can't undo the dimming when it is uninstalled.
+- It needs Windows 11, and the package version is the app version with 1 added to the first number (0.4.0 -> 1.4.0.0),
+  because the Store doesn't accept a leading 0.
 
 ### Linux (experimental)
 
