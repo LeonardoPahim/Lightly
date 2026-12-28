@@ -16,7 +16,7 @@ Monitor brightness, input and color over DDC/CI, from the tray. Built with Rust 
   Windows' color profile settings, or run `lightly --restore-hdr` first.
 - **OLED detection:** reads the monitor's display technology (MCCS VCP `0xB6`) and tags OLED panels.
 - **Schedule:** per-monitor steps by time of day (e.g. 08:00 60, 13:00 50, 18:00 45, 22:00 40). A step is applied when it
-  becomes current, when edited, or with *Apply now*; manual changes stick until the next step.
+  becomes current, when edited, and when the schedule is turned on; manual changes stick until the next step.
   Stored in `%APPDATA%\Lightly\schedule.txt` (`~/.config/Lightly/schedule.txt` on Linux).
 - **Tray:** Close and Minimize close the window and leave the tray icon. Left-click the icon to reopen.
   `--hidden` starts in the tray only; *Start with Windows* uses it.

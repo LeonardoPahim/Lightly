@@ -2,7 +2,7 @@
 //!
 //! A background thread sleeps until the next step is due (a condvar wait, capped at 5 minutes so clock
 //! changes and resume-from-sleep are noticed), applies the step that is current, and goes back to sleep.
-//! A step is applied when it becomes current, when it is edited, or on "Apply now" - never continuously,
+//! A step is applied when it becomes current, when the schedule is turned on, or when it is edited - never continuously,
 //! so manual changes stick until the next step.
 
 use std::collections::{BTreeMap, HashMap};
@@ -86,25 +86,7 @@ fn set_status(name: &str, text: String) {
     let _ = std::fs::write(file, out);
 }
 
-/// Applies the step that is current right now, on a worker thread; `done` runs afterwards.
-/// Used by the window's "Apply now" (the tray process does the timed applying).
-pub fn apply_now(name: &str, done: impl FnOnce() + Send + 'static) {
-    let name = name.to_string();
-    thread::spawn(move || {
-        let (day, now_secs) = crate::clock::local_now();
-        let pct = {
-            let s = STATE.lock().unwrap();
-            s.schedules.get(&name).filter(|x| !x.steps.is_empty()).map(|x| x.steps[current_slot(&x.steps, day, now_secs / 60).0].pct)
-        };
-        if let Some(pct) = pct {
-            let text = if apply(&name, pct) { format!("Applied {pct}% at {:02}:{:02}", now_secs / 3600, now_secs / 60 % 60) } else { "Couldn't reach the monitor".into() };
-            set_status(&name, text);
-        }
-        done();
-    });
-}
-
-/// Writes pending edits immediately (the window calls this before it exits).
+/// Writes pending edits immediately (the window calls this for the On/Off switch and before it exits).
 pub fn save_now() {
     // Nothing was edited in this process: don't overwrite the file (it may hold a newer or older schedule).
     if STATE.lock().unwrap().rev == 0 {

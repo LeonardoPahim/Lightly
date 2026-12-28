@@ -976,12 +976,17 @@ impl Root {
                     .child(self.text_label("Change brightness by time of day".into()))
                     .child(self.chip(format!("sch-on-{name}"), if sch.enabled { "On".into() } else { "Off".into() }, sch.enabled, None, move |_, cx| {
                         schedule::edit(&n, |s| s.enabled = !s.enabled);
+                        schedule::save_now();
                         e.update(cx, |_, cx| cx.notify());
                     }))
                     .into_any_element(),
             );
         }
-        if let Some(s) = schedule::last_status(name) {
+        if !sch.enabled {
+            if !sch.steps.is_empty() {
+                rows.push(self.message("The schedule is off, so these steps won't run. Turn it on to use them.".into()));
+            }
+        } else if let Some(s) = schedule::last_status(name) {
             rows.push(self.message(s));
         }
         rows.push(self.message(if locked {
@@ -1073,9 +1078,6 @@ impl Root {
                 schedule::edit(&n, |s| s.steps = Schedule_template());
                 e.update(cx, |_, cx| cx.notify());
             }));
-        } else {
-            let n = name.to_string();
-            actions = actions.child(self.chip(format!("sch-now-{name}"), "Apply now".into(), false, None, move |_, _| schedule::apply_now(&n, || winhook::send(Msg::ReloadBrightness))));
         }
         rows.push(actions.into_any_element());
         rows
